@@ -71,6 +71,33 @@
     </div>
   </section>
 
+
+  <section class="panel render-config-panel">
+    <h2>PRESET RESOLUSI & EXPORT</h2>
+    <div class="preset-grid">
+      <button class="preset-btn" data-size="1280x720">HD 720p <small>1280×720 · 8 Mbps</small></button>
+      <button class="preset-btn active" data-size="1920x1080">FHD 1080p <small>1920×1080 · 16 Mbps</small></button>
+      <button class="preset-btn" data-size="2560x1440">2K QHD <small>2560×1440 · 25 Mbps</small></button>
+      <button class="preset-btn" data-size="3840x2160">4K UHD <small>3840×2160 · berat di HP</small></button>
+    </div>
+    <div class="settings-grid">
+      <label>Bitrate target<select id="bitrate"><option value="8">8 Mbps</option><option value="16" selected>16 Mbps</option><option value="25">25 Mbps</option><option value="45">45 Mbps</option><option value="80">80 Mbps</option></select></label>
+      <label>Film grain<select id="grain"><option value="0">Off</option><option value="1">1%</option><option value="3" selected>3% (halus)</option></select></label>
+      <label>Skala / Zoom<select id="zoom"><option value="0.75">0.75×</option><option value="1" selected>1.00× Normal</option><option value="1.25">1.25×</option><option value="1.5">1.50×</option></select></label>
+      <label>Format video<select id="exportFormat"><option value="auto" selected>Otomatis (MP4 jika didukung)</option><option value="mp4">MP4</option><option value="webm">WebM</option></select></label>
+    </div>
+    <label class="toggle-row"><span>Prioritaskan encoder hardware jika tersedia</span><input id="hardwarePreferred" type="checkbox" checked></label>
+    <p class="hint">MP4 dan akselerasi hardware bergantung pada Android System WebView. Tidak mengganti ekstensi WebM menjadi MP4 secara palsu.</p>
+    <div class="render-engine"><h2>ENGINE RENDER</h2>
+      <div class="mode-row"><button class="mode-btn active" data-mode="turbo">TURBO</button><button class="mode-btn" data-mode="realtime">REAL-TIME</button><button class="mode-btn" data-mode="compat">COMPAT</button></div>
+      <div class="render-progress"><div id="exportProgressBar"></div></div>
+      <div id="exportStatus" class="render-info">Siap menyiapkan render.</div>
+      <button id="exportButton" class="export-button">MULAI RENDER VIDEO</button>
+      <button id="cancelExportButton" class="secondary" disabled>BATALKAN RENDER</button>
+      <a id="downloadVideo" hidden>DOWNLOAD VIDEO</a>
+    </div>
+  </section>
+
   <section class="panel">
     <h2>Animation Scene</h2>
     <label>Template
@@ -113,15 +140,13 @@
     <textarea id="codeEditor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
     <div class="action-row">
       <button id="runCodeButton">RUN CODE</button>
-      <button id="pasteCodeButton" class="secondary">PASTE</button>
-      <button id="clearCodeButton" class="secondary">CLEAR CODE</button>
-      <button id="undoClearButton" class="secondary" disabled>UNDO CLEAR</button>
       <button id="resetCodeButton" class="secondary">LOAD EXAMPLE</button>
     </div>
     <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
     <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
   </section>
 
+  <section class="panel"><h2>RENDER LOGS</h2><pre id="renderLogs" class="render-logs">[READY] MotionForge siap.</pre></section>
   <footer>MotionForge Studio · Android</footer>
 </div>
 <script src="engine/canvas-engine.js"></script>

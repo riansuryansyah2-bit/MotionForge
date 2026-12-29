@@ -247,72 +247,8 @@
   $("applyButton").addEventListener("click", applyScene);
   $("previewRenderButton").addEventListener("click", renderPreview);
   $("runCodeButton").addEventListener("click", runUserCode);
-  let lastClearedCode = null;
-
-  $("clearCodeButton").addEventListener("click", function () {
-    if (!editor.value) {
-      $("codeStatus").textContent = "Editor kode sudah kosong.";
-      return;
-    }
-    if (!window.confirm("Hapus seluruh kode animasi dari editor?")) return;
-
-    lastClearedCode = editor.value;
-    editor.value = "";
-    $("undoClearButton").disabled = false;
-    $("codeStatus").textContent = "Kode animasi dihapus. Tekan UNDO CLEAR untuk mengembalikannya.";
-    $("codeStatus").style.color = "";
-    editor.focus();
-  });
-
-  $("undoClearButton").addEventListener("click", function () {
-    if (lastClearedCode === null) return;
-    editor.value = lastClearedCode;
-    lastClearedCode = null;
-    $("undoClearButton").disabled = true;
-    $("codeStatus").textContent = "Kode sebelum Clear berhasil dipulihkan. Tekan RUN CODE untuk menjalankannya.";
-    $("codeStatus").style.color = "";
-    editor.focus();
-  });
-
-  $("pasteCodeButton").addEventListener("click", async function () {
-    let pastedText = "";
-    try {
-      if (window.AndroidBridge && typeof window.AndroidBridge.getClipboardText === "function") {
-        pastedText = window.AndroidBridge.getClipboardText() || "";
-      } else if (navigator.clipboard && navigator.clipboard.readText) {
-        pastedText = await navigator.clipboard.readText();
-      } else {
-        throw new Error("Akses clipboard tidak tersedia.");
-      }
-
-      if (!pastedText) {
-        $("codeStatus").textContent = "Clipboard kosong atau tidak berisi teks.";
-        return;
-      }
-
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
-      if (typeof editor.setRangeText === "function") {
-        editor.setRangeText(pastedText, start, end, "end");
-      } else {
-        editor.value = editor.value.slice(0, start) + pastedText + editor.value.slice(end);
-        const cursor = start + pastedText.length;
-        editor.setSelectionRange(cursor, cursor);
-      }
-      editor.focus();
-      $("codeStatus").textContent = "Kode dari clipboard berhasil ditempel. Tekan RUN CODE untuk menjalankannya.";
-      $("codeStatus").style.color = "";
-    } catch (error) {
-      $("codeStatus").textContent = "Paste gagal: " + (error && error.message ? error.message : String(error)) +
-        ". Coba tempel melalui keyboard Android.";
-      $("codeStatus").style.color = "#ffb0a8";
-    }
-  });
-
   $("resetCodeButton").addEventListener("click", function () {
     editor.value = exampleCode;
-    lastClearedCode = null;
-    $("undoClearButton").disabled = true;
     $("codeStatus").textContent = "Contoh Canvas 2D dimuat. Tekan RUN CODE untuk menjalankan.";
     $("codeStatus").style.color = "";
   });
@@ -328,6 +264,101 @@
       "Target resolusi dipilih: " + resolutionInput.value +
       ". Saat ini hanya pengaturan proyek; belum ada encoder MP4 final.";
   });
+
+
+  let exportCancelled = false;
+  let activeRecorder = null;
+  let selectedMode = "turbo";
+  function logRender(message) {
+    const box = $("renderLogs");
+    if (box) box.textContent = (box.textContent + "\n[" + new Date().toLocaleTimeString() + "] " + message).slice(-5000);
+  }
+  document.querySelectorAll(".preset-btn").forEach(button => button.addEventListener("click", () => {
+    document.querySelectorAll(".preset-btn").forEach(item => item.classList.remove("active"));
+    button.classList.add("active");
+    resolutionInput.value = button.dataset.size;
+    const bitrates = {"1280x720":"8", "1920x1080":"16", "2560x1440":"25", "3840x2160":"45"};
+    $("bitrate").value = bitrates[button.dataset.size] || "16";
+  }));
+  document.querySelectorAll(".mode-btn").forEach(button => button.addEventListener("click", () => {
+    document.querySelectorAll(".mode-btn").forEach(item => item.classList.remove("active"));
+    button.classList.add("active"); selectedMode = button.dataset.mode;
+    $("exportStatus").textContent = "Mode " + selectedMode.toUpperCase() + " dipilih. Kecepatan aktual mengikuti perangkat.";
+  }));
+  $("exportButton").addEventListener("click", exportVideo);
+  $("cancelExportButton").addEventListener("click", () => { exportCancelled = true; logRender("Permintaan pembatalan diterima."); });
+
+  function chooseMime() {
+    const wanted = $("exportFormat").value;
+    const candidates = wanted === "webm" ? ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"] :
+      wanted === "mp4" ? ["video/mp4"] : ["video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) throw new Error("MediaRecorder tidak didukung oleh Android System WebView ini.");
+    const found = candidates.find(type => MediaRecorder.isTypeSupported(type));
+    if (!found) throw new Error(wanted === "mp4" ? "MP4 tidak didukung WebView ini. Pilih Otomatis atau WebM." : "Tidak ada format video yang didukung WebView.");
+    if (wanted === "auto" && !found.startsWith("video/mp4")) logRender("MP4 tidak didukung; memakai WebM yang kompatibel.");
+    return found;
+  }
+
+  async function exportVideo() {
+    if (previewRendering || playing || activeRecorder) stopPlayback();
+    const canvas = engine.getCanvas();
+    if (!canvas.captureStream) { $("exportStatus").textContent = "Canvas captureStream tidak didukung WebView."; return; }
+    let mime;
+    try { mime = chooseMime(); } catch (error) { $("exportStatus").textContent = error.message; logRender(error.message); return; }
+    const dims = resolutionInput.value.split("x").map(Number);
+    const ratio = ratioInput.value;
+    let outW = dims[0], outH = dims[1];
+    if (ratio === "9:16") { outW = Math.min(dims[0], dims[1]); outH = Math.max(dims[0], dims[1]); }
+    else if (ratio === "1:1") outW = outH = Math.min(dims[0], dims[1]);
+    const old = {width:canvas.width, height:canvas.height};
+    const frameCount = Math.ceil(duration * fps);
+    const chunks = [];
+    exportCancelled = false;
+    $("exportButton").disabled = true; $("cancelExportButton").disabled = false;
+    $("downloadVideo").hidden = true; $("exportProgressBar").style.width = "0%";
+    try {
+      engine.setOutputSize(outW, outH);
+      const stream = canvas.captureStream(fps);
+      const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
+      activeRecorder = new MediaRecorder(stream, {mimeType:mime, videoBitsPerSecond:bitrate});
+      activeRecorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
+      const stopped = new Promise((resolve, reject) => {
+        activeRecorder.onstop = resolve;
+        activeRecorder.onerror = event => reject(event.error || new Error("MediaRecorder gagal."));
+      });
+      activeRecorder.start(1000);
+      logRender("Render dimulai: " + outW + "x" + outH + ", " + fps + " FPS, " + duration + " detik, " + mime + ". Mode " + selectedMode + ".");
+      $("exportStatus").textContent = "Merekam frame secara berurutan...";
+      const frameDelay = 1000 / fps;
+      for (let frame = 0; frame < frameCount; frame++) {
+        if (exportCancelled) break;
+        engine.renderAt(frame / fps);
+        const progress = Math.round((frame + 1) / frameCount * 100);
+        $("exportProgressBar").style.width = progress + "%";
+        $("exportStatus").textContent = "Render " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
+        await new Promise(resolve => setTimeout(resolve, frameDelay));
+      }
+      activeRecorder.stop(); await stopped;
+      stream.getTracks().forEach(track => track.stop());
+      if (exportCancelled) { $("exportStatus").textContent = "Render dibatalkan."; logRender("Render dibatalkan pengguna."); return; }
+      const blob = new Blob(chunks, {type:mime});
+      const url = URL.createObjectURL(blob);
+      const ext = mime.startsWith("video/mp4") ? "mp4" : "webm";
+      const link = $("downloadVideo");
+      link.href = url; link.download = "MotionForge-" + Date.now() + "." + ext; link.textContent = "DOWNLOAD " + ext.toUpperCase() + " · " + (blob.size / 1048576).toFixed(1) + " MB"; link.hidden = false;
+      link.click();
+      $("exportStatus").textContent = "Selesai. File " + ext.toUpperCase() + " siap diunduh.";
+      logRender("Selesai. Output " + ext.toUpperCase() + ", " + (blob.size / 1048576).toFixed(2) + " MB.");
+    } catch (error) {
+      $("exportStatus").textContent = "Render gagal: " + error.message; logRender("ERROR: " + error.message);
+    } finally {
+      if (activeRecorder && activeRecorder.state !== "inactive") { try { activeRecorder.stop(); } catch (_) {} }
+      activeRecorder = null;
+      engine.setOutputSize(old.width, old.height);
+      draw(Math.min(currentTime, duration));
+      $("exportButton").disabled = false; $("cancelExportButton").disabled = true;
+    }
+  }
 
   editor.value = exampleCode;
   updateFPS();

@@ -33,6 +33,12 @@
     renderAt(0);
   }
 
+  function setOutputSize(w, h) {
+    width = Math.max(1, Math.floor(w)); height = Math.max(1, Math.floor(h));
+    canvas.width = width; canvas.height = height; invalidateUserCache(); renderAt(0);
+  }
+  function getOutputSize() { return { width, height }; }
+
   function setScene(name, text) {
     userDraw = null;
     userCode = "";
@@ -176,6 +182,8 @@
   window.MotionEngine = {
     renderAt,
     setRatio,
+    setOutputSize,
+    getOutputSize,
     setScene,
     compileUserCode,
     getCanvas: function () { return canvas; },
