@@ -165,7 +165,7 @@ class VideoEncoder(private val context: Context) {
         enc.queueInputBuffer(inputIndex, 0, yuv.size, presentationTimeUs, 0)
         lastPresentationTimeUs = presentationTimeUs
         drain(false)
-        true
+        return true
     }
 
     private fun rgbaToYuv(rgba: ByteArray): ByteArray {
