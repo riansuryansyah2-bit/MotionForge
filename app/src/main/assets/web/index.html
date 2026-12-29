@@ -84,20 +84,23 @@
       <input id="sceneTitle" type="text" maxlength="60" value="MOTION FORGE">
     </label>
     <div class="action-row">
-      <button id="applyButton" class="secondary">APPLY SCENE</button>
+      <button id="applyButton" class="secondary">APPLY TEMPLATE</button>
       <button id="previewRenderButton">RENDER PREVIEW</button>
     </div>
-    <p class="hint">Render Preview menjalankan simulasi timeline pada resolusi monitor yang lebih rendah. Periksa gerakan dan durasi sebelum ekspor final.</p>
+    <p class="hint">Render Preview menjalankan semua frame secara berurutan pada resolusi monitor. Ini pemeriksaan gerakan, bukan file MP4 final.</p>
     <div id="renderInfo" class="render-info">Belum ada preview render.</div>
   </section>
 
   <section class="panel editor-panel">
-    <h2>Code Editor</h2>
-    <p class="hint">Editor kode akan dihubungkan ke sistem animasi kustom pada tahap berikutnya.</p>
-    <textarea id="codeEditor" spellcheck="false">// MotionForge
-// Pilih template animasi di atas.
-// Durasi maksimal: 120 detik.
-// FPS maksimal: 60.</textarea>
+    <h2>JavaScript Code Editor</h2>
+    <p class="hint">Format kode: function draw(ctx, time, width, height). Waktu memakai satuan detik. Kode dijalankan lokal di WebView aplikasi.</p>
+    <textarea id="codeEditor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+    <div class="action-row">
+      <button id="runCodeButton">RUN CODE</button>
+      <button id="resetCodeButton" class="secondary">LOAD EXAMPLE</button>
+    </div>
+    <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
+    <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
   </section>
 
   <footer>MotionForge Studio · Android</footer>

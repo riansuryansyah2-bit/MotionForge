@@ -1,0 +1,23 @@
+# MotionForge — integrasi custom draw()
+
+Perubahan pada paket ini:
+- Code Editor sekarang menerima `function draw(ctx, time, width, height)`.
+- Tombol RUN CODE mengompilasi dan menjalankan kode di WebView.
+- Preview monitor, playback, timeline, dan Render Preview memakai fungsi `draw()`.
+- Contoh Canvas 2D disediakan otomatis.
+- Status WebGL2 dan OffscreenCanvas ditampilkan sebagai pemeriksaan awal.
+
+Batasan yang masih ada:
+- Render Preview hanya memeriksa frame secara berurutan di canvas preview. Belum membuat file MP4.
+- Resolusi 720p/1080p/2K/4K masih merupakan pilihan target UI, belum menjadi resolusi encoder.
+- Encoder MP4 Android dan pipeline frame final belum diimplementasikan.
+- Dukungan OffscreenCanvas/WebGL2 bergantung pada Android System WebView perangkat.
+
+Cara pasang:
+1. Ekstrak ZIP.
+2. Salin/replace isi folder `MotionForge` ke folder proyek lokal `~/MotionForge` (jangan replace folder `.git`).
+3. Commit dan push perubahan ke branch main.
+4. Tunggu GitHub Actions selesai, lalu unduh artifact `MotionForge-debug`.
+
+Keamanan:
+Kode JavaScript yang dimasukkan ke editor dijalankan di WebView aplikasi. Jalankan hanya kode yang kamu percaya.
