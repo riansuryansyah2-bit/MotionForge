@@ -15,8 +15,12 @@ class MainActivity : Activity() {
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = true
             webViewClient = WebViewClient()
-            addJavascriptInterface(WebAppBridge(this@MainActivity), "AndroidBridge")
+            addJavascriptInterface(
+                WebAppBridge(this@MainActivity),
+                "AndroidBridge"
+            )
             loadUrl("file:///android_asset/web/index.html")
         }
 
@@ -33,7 +37,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        webView.destroy()
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
         super.onDestroy()
     }
 }

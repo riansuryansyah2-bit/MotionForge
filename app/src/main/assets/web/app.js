@@ -299,6 +299,49 @@
     return found;
   }
 
+
+  async function saveBlobToAndroid(blob, filename, mime) {
+    if (!window.AndroidBridge ||
+        typeof AndroidBridge.beginVideoSave !== "function") {
+      throw new Error("Jembatan penyimpanan Android tidak tersedia.");
+    }
+
+    if (!AndroidBridge.beginVideoSave(filename, mime)) {
+      throw new Error("Android gagal menyiapkan folder penyimpanan.");
+    }
+
+    try {
+      const chunkSize = 64 * 1024;
+
+      for (let offset = 0; offset < blob.size; offset += chunkSize) {
+        const end = Math.min(offset + chunkSize, blob.size);
+        const bytes = new Uint8Array(
+          await blob.slice(offset, end).arrayBuffer()
+        );
+
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+
+        if (!AndroidBridge.writeVideoChunk(btoa(binary))) {
+          throw new Error("Gagal menulis data video ke penyimpanan.");
+        }
+
+        const percent = Math.round(end / blob.size * 100);
+        $("exportStatus").textContent =
+          "Menyimpan video ke Download: " + percent + "%";
+      }
+
+      if (!AndroidBridge.finishVideoSave()) {
+        throw new Error("Gagal menyelesaikan penyimpanan video.");
+      }
+    } catch (error) {
+      AndroidBridge.cancelVideoSave();
+      throw error;
+    }
+  }
+
   async function exportVideo() {
     if (previewRendering || playing || activeRecorder) stopPlayback();
     const canvas = engine.getCanvas();
@@ -342,13 +385,20 @@
       stream.getTracks().forEach(track => track.stop());
       if (exportCancelled) { $("exportStatus").textContent = "Render dibatalkan."; logRender("Render dibatalkan pengguna."); return; }
       const blob = new Blob(chunks, {type:mime});
-      const url = URL.createObjectURL(blob);
       const ext = mime.startsWith("video/mp4") ? "mp4" : "webm";
+      const filename = "MotionForge-" + Date.now() + "." + ext;
+
+      await saveBlobToAndroid(blob, filename, mime);
+
       const link = $("downloadVideo");
-      link.href = url; link.download = "MotionForge-" + Date.now() + "." + ext; link.textContent = "DOWNLOAD " + ext.toUpperCase() + " · " + (blob.size / 1048576).toFixed(1) + " MB"; link.hidden = false;
-      link.click();
-      $("exportStatus").textContent = "Selesai. File " + ext.toUpperCase() + " siap diunduh.";
-      logRender("Selesai. Output " + ext.toUpperCase() + ", " + (blob.size / 1048576).toFixed(2) + " MB.");
+      link.hidden = false;
+      link.removeAttribute("href");
+      link.textContent = "TERSIMPAN · " + filename;
+
+      $("exportStatus").textContent =
+        "Video berhasil disimpan ke Download/MotionForge.";
+      logRender("Selesai. Output " + ext.toUpperCase() +
+        ", " + (blob.size / 1048576).toFixed(2) + " MB. Tersimpan di Download/MotionForge.");
     } catch (error) {
       $("exportStatus").textContent = "Render gagal: " + error.message; logRender("ERROR: " + error.message);
     } finally {

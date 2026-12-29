@@ -2,11 +2,21 @@ package com.motionforge.app
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.JavascriptInterface
+import java.io.OutputStream
 
 class WebAppBridge(context: Context) {
     private val appContext = context.applicationContext
+    private val lock = Any()
+
+    private var pendingUri: android.net.Uri? = null
+    private var pendingStream: OutputStream? = null
 
     @JavascriptInterface
     fun getClipboardText(): String {
@@ -19,5 +29,111 @@ class WebAppBridge(context: Context) {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    @JavascriptInterface
+    fun beginVideoSave(fileName: String, mimeType: String): Boolean {
+        synchronized(lock) {
+            cancelVideoSaveInternal()
+
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+
+            return try {
+                val safeName = fileName
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .let { if (it.isBlank()) "MotionForge-video.webm" else it }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/MotionForge"
+                    )
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+
+                val uri = appContext.contentResolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values
+                ) ?: return false
+
+                val stream = appContext.contentResolver.openOutputStream(uri, "w")
+                if (stream == null) {
+                    appContext.contentResolver.delete(uri, null, null)
+                    return false
+                }
+
+                pendingUri = uri
+                pendingStream = stream
+                true
+            } catch (_: Exception) {
+                cancelVideoSaveInternal()
+                false
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun writeVideoChunk(base64Data: String): Boolean {
+        synchronized(lock) {
+            return try {
+                val stream = pendingStream ?: return false
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                stream.write(bytes)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun finishVideoSave(): Boolean {
+        synchronized(lock) {
+            val uri = pendingUri ?: return false
+
+            return try {
+                pendingStream?.flush()
+                pendingStream?.close()
+                pendingStream = null
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+
+                val updated = appContext.contentResolver.update(uri, values, null, null)
+                pendingUri = null
+                updated > 0
+            } catch (_: Exception) {
+                cancelVideoSaveInternal()
+                false
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun cancelVideoSave() {
+        synchronized(lock) {
+            cancelVideoSaveInternal()
+        }
+    }
+
+    private fun cancelVideoSaveInternal() {
+        try {
+            pendingStream?.close()
+        } catch (_: Exception) {
+        }
+
+        pendingStream = null
+
+        try {
+            pendingUri?.let {
+                appContext.contentResolver.delete(it, null, null)
+            }
+        } catch (_: Exception) {
+        }
+
+        pendingUri = null
     }
 }
