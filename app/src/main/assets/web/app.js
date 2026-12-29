@@ -79,6 +79,7 @@
   function draw(time) {
     currentTime = Math.min(duration, Math.max(0, time));
     engine.renderAt(currentTime);
+    if (window.MotionAudio) window.MotionAudio.setTime(currentTime);
     updateUI();
   }
 
@@ -132,6 +133,7 @@
       }
       if (currentTime >= duration) {
         stopPlayback();
+        if (window.MotionAudio) window.MotionAudio.pause();
         $("previewStatus").textContent = "COMPLETE";
         return;
       }
@@ -146,6 +148,7 @@
     playing = true;
     lastFrameTime = 0;
     $("previewStatus").textContent = "PLAYING";
+    if (window.MotionAudio) window.MotionAudio.play();
     animationId = requestAnimationFrame(playLoop);
   }
 
@@ -214,11 +217,13 @@
   $("playButton").addEventListener("click", startPlayback);
   $("pauseButton").addEventListener("click", function () {
     stopPlayback();
+    if (window.MotionAudio) window.MotionAudio.pause();
     $("previewStatus").textContent = "PAUSED";
   });
   $("stopButton").addEventListener("click", function () {
     stopPlayback();
     draw(0);
+    if (window.MotionAudio) window.MotionAudio.stop();
     $("previewStatus").textContent = "STOPPED";
   });
   $("resetButton").addEventListener("click", function () {

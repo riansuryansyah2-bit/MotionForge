@@ -91,6 +91,22 @@
     <div id="renderInfo" class="render-info">Belum ada preview render.</div>
   </section>
 
+  <section class="panel" id="audioPanel">
+    <h2>Audio Timeline</h2>
+    <p class="hint">Impor beberapa file audio untuk preview musik, voice-over, efek suara, dan ambience. Atur posisi, potongan, volume, fade, dan loop tiap track.</p>
+    <div class="audio-import-row">
+      <label class="audio-picker-label">
+        <span>+ IMPORT AUDIO</span>
+        <input id="audioFiles" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" multiple>
+      </label>
+      <span id="audioCount" class="audio-count">0 track</span>
+    </div>
+    <div id="audioTracks" class="audio-tracks">
+      <div class="empty-audio">Belum ada audio. Pilih file untuk menambahkan track.</div>
+    </div>
+    <div id="audioStatus" class="render-info">Audio siap ditambahkan. Audio saat ini hanya untuk preview; belum ikut diekspor ke MP4.</div>
+  </section>
+
   <section class="panel editor-panel">
     <h2>JavaScript Code Editor</h2>
     <p class="hint">Format kode: function draw(ctx, time, width, height). Waktu memakai satuan detik. Kode dijalankan lokal di WebView aplikasi.</p>
@@ -106,6 +122,6 @@
   <footer>MotionForge Studio · Android</footer>
 </div>
 <script src="engine/canvas-engine.js"></script>
-<script src="app.js"></script>
+<script src="engine/audio-engine.js"></script>\n<script src="app.js"></script>
 </body>
 </html>

@@ -172,3 +172,93 @@ footer {
   .settings-grid { grid-template-columns: 1fr 1fr; gap: 5px 9px; }
   .transport button { flex: 1 1 38%; }
 }
+
+
+.audio-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px 0;
+}
+.audio-picker-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 14px;
+  margin: 0;
+  border-radius: 7px;
+  background: #7656e9;
+  color: #fff;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: .4px;
+  cursor: pointer;
+}
+.audio-picker-label input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.audio-count { color: #a995ff; font-size: 11px; }
+.audio-tracks { display: grid; gap: 10px; }
+.empty-audio {
+  padding: 18px 10px;
+  text-align: center;
+  border: 1px dashed #3a3c4b;
+  border-radius: 8px;
+  color: #9295a3;
+  font-size: 11px;
+}
+.audio-track {
+  padding: 12px;
+  border: 1px solid #343646;
+  border-radius: 9px;
+  background: #101119;
+}
+.track-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.track-file { min-width: 0; }
+.track-file strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #eeeef4;
+}
+.track-file small { display: block; margin-top: 4px; font-size: 10px; }
+.remove-track { padding: 8px 10px; flex: 0 0 auto; }
+.track-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 10px;
+}
+.track-field { margin: 0; font-size: 10px; }
+.track-field input, .track-field select {
+  margin-top: 5px;
+  padding: 8px;
+  font-size: 11px;
+}
+.track-options {
+  display: flex;
+  gap: 18px;
+  margin-top: 10px;
+}
+.track-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 10px;
+}
+.track-options input { width: auto; margin: 0; accent-color: #9275ff; }
+@media (max-width: 360px) {
+  .track-grid { grid-template-columns: 1fr 1fr; }
+}
