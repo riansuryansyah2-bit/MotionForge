@@ -1,0 +1,341 @@
+package com.motionforge.app
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import java.io.File
+import java.io.FileInputStream
+
+/**
+ * Sequential RGBA -> YUV420 -> AVC encoder.
+ * Frame presentation timestamps are supplied by the animation timeline,
+ * not by wall-clock render time.
+ */
+class VideoEncoder(private val context: Context) {
+    private var codec: MediaCodec? = null
+    private var muxer: MediaMuxer? = null
+    private var muxerStarted = false
+    private var trackIndex = -1
+    private var tempFile: File? = null
+    private var frameBytes: ByteArray? = null
+    private var frameOffset = 0
+    private var width = 0
+    private var height = 0
+    private var stride = 0
+    private var sliceHeight = 0
+    private var fps = 30
+    private var colorFormat = 0
+    private var outputName = "MotionForge-export.mp4"
+    private var finished = false
+    private var lastPresentationTimeUs = 0L
+
+    @Synchronized
+    fun start(w: Int, h: Int, frameRate: Int, bitRate: Int, fileName: String): String {
+        cancel()
+        require(w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0) {
+            "Resolusi encoder harus genap dan minimal 2 piksel."
+        }
+        require(frameRate in 1..60) { "FPS harus antara 1 dan 60." }
+        width = w
+        height = h
+        fps = frameRate
+        outputName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "MotionForge-export.mp4" }
+        val selected = findEncoder(w, h, frameRate)
+            ?: throw IllegalStateException("Perangkat tidak menyediakan encoder AVC untuk ${w}x${h} pada ${frameRate} FPS. Coba resolusi lebih rendah.")
+        colorFormat = selected.second
+        val info = selected.first
+        val videoCaps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            ?: throw IllegalStateException("Codec tidak menyediakan kapabilitas video.")
+        val widthAlignment = videoCaps.widthAlignment.coerceAtLeast(1)
+        val heightAlignment = videoCaps.heightAlignment.coerceAtLeast(1)
+        stride = ((w + widthAlignment - 1) / widthAlignment) * widthAlignment
+        sliceHeight = ((h + heightAlignment - 1) / heightAlignment) * heightAlignment
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate.coerceIn(1_000_000, 80_000_000))
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        if (Build.VERSION.SDK_INT >= 21) {
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+
+        val file = File(context.cacheDir, "motionforge-${System.currentTimeMillis()}.mp4")
+        tempFile = file
+        val encoder = MediaCodec.createByCodecName(info.name)
+        val mp4 = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            codec = encoder
+            muxer = mp4
+            muxerStarted = false
+            trackIndex = -1
+            finished = false
+            return "OK:${info.name}"
+        } catch (t: Throwable) {
+            try { encoder.release() } catch (_: Throwable) {}
+            try { mp4.release() } catch (_: Throwable) {}
+            file.delete()
+            tempFile = null
+            throw t
+        }
+    }
+
+    private fun findEncoder(w: Int, h: Int, rate: Int): Pair<MediaCodecInfo, Int>? {
+        val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.sortedBy { codecInfo ->
+            if (Build.VERSION.SDK_INT >= 29) {
+                if (codecInfo.isHardwareAccelerated) 0 else 1
+            } else {
+                val n = codecInfo.name.lowercase()
+                if (n.startsWith("omx.google.") || n.startsWith("c2.android.")) 1 else 0
+            }
+        }
+        for (info in infos) {
+            if (!info.isEncoder || info.supportedTypes.none { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) }) continue
+            try {
+                val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val video = caps.videoCapabilities ?: continue
+                if (!video.areSizeAndRateSupported(w, h, rate.toDouble())) continue
+                val preferred = intArrayOf(
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+                )
+                val fmt = preferred.firstOrNull { candidate -> caps.colorFormats.contains(candidate) } ?: continue
+                return Pair(info, fmt)
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun beginFrame(): Boolean {
+        if (codec == null || finished) return false
+        frameBytes = ByteArray(width * height * 4)
+        frameOffset = 0
+        return true
+    }
+
+    @Synchronized
+    fun writeFrameChunk(encoded: String): Boolean {
+        return try {
+            val target = frameBytes ?: return false
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            if (frameOffset + bytes.size > target.size) return false
+            System.arraycopy(bytes, 0, target, frameOffset, bytes.size)
+            frameOffset += bytes.size
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Synchronized
+    fun submitFrame(presentationTimeUs: Long): Boolean {
+        val rgba = frameBytes ?: return false
+        if (frameOffset != rgba.size) {
+            frameBytes = null
+            return false
+        }
+        val yuv = rgbaToYuv(rgba)
+        frameBytes = null
+
+        val enc = codec ?: return false
+        var inputIndex = enc.dequeueInputBuffer(10_000)
+        val deadline = System.currentTimeMillis() + 3_000
+        while (inputIndex < 0 && System.currentTimeMillis() < deadline) {
+            drain(false)
+            inputIndex = enc.dequeueInputBuffer(10_000)
+        }
+        if (inputIndex < 0) return false
+        val input = enc.getInputBuffer(inputIndex) ?: return false
+        input.clear()
+        if (yuv.size > input.remaining()) return false
+        input.put(yuv)
+        enc.queueInputBuffer(inputIndex, 0, yuv.size, presentationTimeUs, 0)
+        lastPresentationTimeUs = presentationTimeUs
+        drain(false)
+        true
+    }
+
+    private fun rgbaToYuv(rgba: ByteArray): ByteArray {
+        val yPlaneSize = stride * sliceHeight
+        val out = ByteArray(yPlaneSize + yPlaneSize / 2)
+        val planar = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+
+        for (row in 0 until height) {
+            for (col in 0 until width) {
+                val p = (row * width + col) * 4
+                val r = rgba[p].toInt() and 255
+                val g = rgba[p + 1].toInt() and 255
+                val b = rgba[p + 2].toInt() and 255
+                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
+                out[row * stride + col] = y.toByte()
+            }
+        }
+
+        val uOffset = yPlaneSize
+        val vOffset = yPlaneSize + (stride / 2) * (sliceHeight / 2)
+        for (row in 0 until height step 2) {
+            for (col in 0 until width step 2) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                for (dy in 0..1) {
+                    for (dx in 0..1) {
+                        val p = ((row + dy) * width + col + dx) * 4
+                        rSum += rgba[p].toInt() and 255
+                        gSum += rgba[p + 1].toInt() and 255
+                        bSum += rgba[p + 2].toInt() and 255
+                    }
+                }
+                val r = rSum / 4
+                val g = gSum / 4
+                val b = bSum / 4
+                val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                val vv = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                if (planar) {
+                    val index = (row / 2) * (stride / 2) + (col / 2)
+                    out[uOffset + index] = u.toByte()
+                    out[vOffset + index] = vv.toByte()
+                } else {
+                    val index = (row / 2) * stride + col
+                    out[yPlaneSize + index] = u.toByte()
+                    out[yPlaneSize + index + 1] = vv.toByte()
+                }
+            }
+        }
+        return out
+    }
+
+    private fun drain(endOfStream: Boolean): Boolean {
+        val enc = codec ?: return false
+        val info = MediaCodec.BufferInfo()
+        var sawEos = false
+        var idleLoops = 0
+        while (true) {
+            val index = enc.dequeueOutputBuffer(info, if (endOfStream) 10_000 else 0)
+            when {
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (!endOfStream || ++idleLoops > 1000) break
+                }
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val m = muxer ?: throw IllegalStateException("Muxer tidak tersedia.")
+                    if (muxerStarted) throw IllegalStateException("Format encoder berubah lebih dari sekali.")
+                    trackIndex = m.addTrack(enc.outputFormat)
+                    m.start()
+                    muxerStarted = true
+                }
+                index >= 0 -> {
+                    val output = enc.getOutputBuffer(index)
+                    if (output != null && info.size > 0 &&
+                        info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        if (!muxerStarted) {
+                            enc.releaseOutputBuffer(index, false)
+                            throw IllegalStateException("Encoder belum mengirim format output.")
+                        }
+                        output.position(info.offset)
+                        output.limit(info.offset + info.size)
+                        muxer?.writeSampleData(trackIndex, output, info)
+                    }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) sawEos = true
+                    enc.releaseOutputBuffer(index, false)
+                    if (sawEos) break
+                }
+            }
+        }
+        return sawEos
+    }
+
+    @Synchronized
+    fun finish(): Boolean {
+        val enc = codec ?: return false
+        if (frameBytes != null) throw IllegalStateException("Frame terakhir belum lengkap.")
+        val inputIndex = enc.dequeueInputBuffer(10_000)
+        if (inputIndex < 0) throw IllegalStateException("Encoder tidak siap menerima akhir stream.")
+        enc.queueInputBuffer(inputIndex, 0, 0, lastPresentationTimeUs + (1_000_000L / fps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        if (!drain(true)) throw IllegalStateException("Encoder timeout saat menyelesaikan video.")
+        try { enc.stop() } catch (_: Throwable) {}
+        try { enc.release() } catch (_: Throwable) {}
+        codec = null
+
+        val m = muxer ?: return false
+        if (!muxerStarted) {
+            m.release()
+            muxer = null
+            throw IllegalStateException("Tidak ada frame video yang berhasil dienkode.")
+        }
+        m.stop()
+        m.release()
+        muxer = null
+        muxerStarted = false
+
+        val file = tempFile ?: return false
+        val saved = copyToDownloads(file, outputName)
+        file.delete()
+        tempFile = null
+        finished = saved
+        return saved
+    }
+
+    private fun copyToDownloads(file: File, name: String): Boolean {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MotionForge")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        val uri = resolver.insert(collection, values) ?: return false
+        try {
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                FileInputStream(file).use { input -> input.copyTo(output, 1024 * 1024) }
+            } ?: throw IllegalStateException("Tidak dapat membuka file tujuan.")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            }
+            return true
+        } catch (t: Throwable) {
+            try { resolver.delete(uri, null, null) } catch (_: Throwable) {}
+            throw t
+        }
+    }
+
+    @Synchronized
+    fun cancel() {
+        try { codec?.stop() } catch (_: Throwable) {}
+        try { codec?.release() } catch (_: Throwable) {}
+        codec = null
+        try {
+            if (muxerStarted) muxer?.stop()
+        } catch (_: Throwable) {}
+        try { muxer?.release() } catch (_: Throwable) {}
+        muxer = null
+        muxerStarted = false
+        trackIndex = -1
+        frameBytes = null
+        frameOffset = 0
+        tempFile?.delete()
+        tempFile = null
+        finished = false
+        lastPresentationTimeUs = 0L
+    }
+}

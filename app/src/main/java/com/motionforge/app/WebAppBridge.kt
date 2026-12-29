@@ -14,9 +14,72 @@ import java.io.OutputStream
 class WebAppBridge(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
+    private val videoEncoder = VideoEncoder(appContext)
+    @Volatile private var nativeEncoderError: String = ""
 
     private var pendingUri: android.net.Uri? = null
     private var pendingStream: OutputStream? = null
+
+
+    @JavascriptInterface
+    fun startNativeVideoEncoder(width: Int, height: Int, fps: Int, bitrate: Int, fileName: String): String {
+        return try {
+            nativeEncoderError = ""
+            videoEncoder.start(width, height, fps, bitrate, fileName)
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal memulai encoder Android."
+            "ERROR:" + nativeEncoderError
+        }
+    }
+
+    @JavascriptInterface
+    fun beginNativeFrame(): Boolean {
+        return try { videoEncoder.beginFrame() } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menyiapkan frame."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun writeNativeFrameChunk(base64Data: String): Boolean {
+        return try { videoEncoder.writeFrameChunk(base64Data) } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal mengirim data frame."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun submitNativeFrame(timestampUs: Long): Boolean {
+        return try {
+            val ok = videoEncoder.submitFrame(timestampUs)
+            if (!ok && nativeEncoderError.isBlank()) nativeEncoderError = "Encoder menolak frame."
+            ok
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal mengenkode frame."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun finishNativeVideoEncoder(): Boolean {
+        return try {
+            val ok = videoEncoder.finish()
+            if (!ok && nativeEncoderError.isBlank()) nativeEncoderError = "Video gagal disimpan."
+            ok
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menyelesaikan video."
+            videoEncoder.cancel()
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun cancelNativeVideoEncoder() {
+        videoEncoder.cancel()
+    }
+
+    @JavascriptInterface
+    fun getNativeEncoderError(): String = nativeEncoderError
 
     @JavascriptInterface
     fun getClipboardText(): String {

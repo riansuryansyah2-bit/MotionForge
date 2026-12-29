@@ -82,14 +82,10 @@
     </div>
     <div class="settings-grid">
       <label>Bitrate target<select id="bitrate"><option value="8">8 Mbps</option><option value="16" selected>16 Mbps</option><option value="25">25 Mbps</option><option value="45">45 Mbps</option><option value="80">80 Mbps</option></select></label>
-      <label>Film grain<select id="grain"><option value="0">Off</option><option value="1">1%</option><option value="3" selected>3% (halus)</option></select></label>
-      <label>Skala / Zoom<select id="zoom"><option value="0.75">0.75×</option><option value="1" selected>1.00× Normal</option><option value="1.25">1.25×</option><option value="1.5">1.50×</option></select></label>
-      <label>Format video<select id="exportFormat"><option value="auto" selected>Otomatis (MP4 jika didukung)</option><option value="mp4">MP4</option><option value="webm">WebM</option></select></label>
+      <label>Format video<select id="exportFormat"><option value="mp4" selected>MP4 · Android AVC</option><option value="webm">WebM (belum didukung)</option></select></label>
     </div>
-    <label class="toggle-row"><span>Prioritaskan encoder hardware jika tersedia</span><input id="hardwarePreferred" type="checkbox" checked></label>
-    <p class="hint">MP4 dan akselerasi hardware bergantung pada Android System WebView. Tidak mengganti ekstensi WebM menjadi MP4 secara palsu.</p>
+    <p class="hint">Ekspor memakai encoder AVC Android dengan timestamp frame dari timeline. Waktu proses render dapat lebih lama daripada durasi video.</p>
     <div class="render-engine"><h2>ENGINE RENDER</h2>
-      <div class="mode-row"><button class="mode-btn active" data-mode="turbo">TURBO</button><button class="mode-btn" data-mode="realtime">REAL-TIME</button><button class="mode-btn" data-mode="compat">COMPAT</button></div>
       <div class="render-progress"><div id="exportProgressBar"></div></div>
       <div id="exportStatus" class="render-info">Siap menyiapkan render.</div>
       <button id="exportButton" class="export-button">MULAI RENDER VIDEO</button>

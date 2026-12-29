@@ -267,8 +267,6 @@
 
 
   let exportCancelled = false;
-  let activeRecorder = null;
-  let selectedMode = "turbo";
   function logRender(message) {
     const box = $("renderLogs");
     if (box) box.textContent = (box.textContent + "\n[" + new Date().toLocaleTimeString() + "] " + message).slice(-5000);
@@ -280,133 +278,143 @@
     const bitrates = {"1280x720":"8", "1920x1080":"16", "2560x1440":"25", "3840x2160":"45"};
     $("bitrate").value = bitrates[button.dataset.size] || "16";
   }));
-  document.querySelectorAll(".mode-btn").forEach(button => button.addEventListener("click", () => {
-    document.querySelectorAll(".mode-btn").forEach(item => item.classList.remove("active"));
-    button.classList.add("active"); selectedMode = button.dataset.mode;
-    $("exportStatus").textContent = "Mode " + selectedMode.toUpperCase() + " dipilih. Kecepatan aktual mengikuti perangkat.";
-  }));
   $("exportButton").addEventListener("click", exportVideo);
   $("cancelExportButton").addEventListener("click", () => { exportCancelled = true; logRender("Permintaan pembatalan diterima."); });
 
-  function chooseMime() {
-    const wanted = $("exportFormat").value;
-    const candidates = wanted === "webm" ? ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"] :
-      wanted === "mp4" ? ["video/mp4"] : ["video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
-    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) throw new Error("MediaRecorder tidak didukung oleh Android System WebView ini.");
-    const found = candidates.find(type => MediaRecorder.isTypeSupported(type));
-    if (!found) throw new Error(wanted === "mp4" ? "MP4 tidak didukung WebView ini. Pilih Otomatis atau WebM." : "Tidak ada format video yang didukung WebView.");
-    if (wanted === "auto" && !found.startsWith("video/mp4")) logRender("MP4 tidak didukung; memakai WebM yang kompatibel.");
-    return found;
-  }
-
-
-  async function saveBlobToAndroid(blob, filename, mime) {
-    if (!window.AndroidBridge ||
-        typeof AndroidBridge.beginVideoSave !== "function") {
-      throw new Error("Jembatan penyimpanan Android tidak tersedia.");
-    }
-
-    if (!AndroidBridge.beginVideoSave(filename, mime)) {
-      throw new Error("Android gagal menyiapkan folder penyimpanan.");
-    }
-
-    try {
-      const chunkSize = 64 * 1024;
-
-      for (let offset = 0; offset < blob.size; offset += chunkSize) {
-        const end = Math.min(offset + chunkSize, blob.size);
-        const bytes = new Uint8Array(
-          await blob.slice(offset, end).arrayBuffer()
-        );
-
-        let binary = "";
-        for (let i = 0; i < bytes.length; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-
-        if (!AndroidBridge.writeVideoChunk(btoa(binary))) {
-          throw new Error("Gagal menulis data video ke penyimpanan.");
-        }
-
-        const percent = Math.round(end / blob.size * 100);
-        $("exportStatus").textContent =
-          "Menyimpan video ke Download: " + percent + "%";
-      }
-
-      if (!AndroidBridge.finishVideoSave()) {
-        throw new Error("Gagal menyelesaikan penyimpanan video.");
-      }
-    } catch (error) {
-      AndroidBridge.cancelVideoSave();
-      throw error;
-    }
-  }
-
   async function exportVideo() {
-    if (previewRendering || playing || activeRecorder) stopPlayback();
-    const canvas = engine.getCanvas();
-    if (!canvas.captureStream) { $("exportStatus").textContent = "Canvas captureStream tidak didukung WebView."; return; }
-    let mime;
-    try { mime = chooseMime(); } catch (error) { $("exportStatus").textContent = error.message; logRender(error.message); return; }
+    if (previewRendering || playing) stopPlayback();
+    if (!window.AndroidBridge ||
+        typeof AndroidBridge.startNativeVideoEncoder !== "function") {
+      $("exportStatus").textContent = "Encoder native belum tersedia. Perbarui APK terlebih dahulu.";
+      return;
+    }
+    if ($("exportFormat").value === "webm") {
+      $("exportStatus").textContent = "Encoder native saat ini menghasilkan MP4. Pilih MP4.";
+      return;
+    }
+
     const dims = resolutionInput.value.split("x").map(Number);
     const ratio = ratioInput.value;
     let outW = dims[0], outH = dims[1];
-    if (ratio === "9:16") { outW = Math.min(dims[0], dims[1]); outH = Math.max(dims[0], dims[1]); }
-    else if (ratio === "1:1") outW = outH = Math.min(dims[0], dims[1]);
-    const old = {width:canvas.width, height:canvas.height};
-    const frameCount = Math.ceil(duration * fps);
-    const chunks = [];
+    if (ratio === "9:16") {
+      outW = Math.min(dims[0], dims[1]);
+      outH = Math.max(dims[0], dims[1]);
+    } else if (ratio === "1:1") {
+      outW = outH = Math.min(dims[0], dims[1]);
+    }
+    // AVC/YUV420 membutuhkan dimensi genap.
+    outW -= outW % 2;
+    outH -= outH % 2;
+
+    const exportDuration = duration;
+    const exportFps = fps;
+    const previewCanvas = engine.getCanvas();
+    const old = { width: previewCanvas.width, height: previewCanvas.height };
+    const renderCanvas = document.createElement("canvas");
+    const frameCount = Math.max(1, Math.round(exportDuration * exportFps));
+    const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
+    const filename = "MotionForge-" + Date.now() + ".mp4";
+    let nativeStarted = false;
+
     exportCancelled = false;
-    $("exportButton").disabled = true; $("cancelExportButton").disabled = false;
-    $("downloadVideo").hidden = true; $("exportProgressBar").style.width = "0%";
+    $("exportButton").disabled = true;
+    $("cancelExportButton").disabled = false;
+    $("downloadVideo").hidden = true;
+    $("exportProgressBar").style.width = "0%";
+
     try {
+      $("exportStatus").textContent = "Menyiapkan encoder Android...";
+      engine.setRenderTarget(renderCanvas);
       engine.setOutputSize(outW, outH);
-      const stream = canvas.captureStream(fps);
-      const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
-      activeRecorder = new MediaRecorder(stream, {mimeType:mime, videoBitsPerSecond:bitrate});
-      activeRecorder.ondataavailable = event => { if (event.data && event.data.size) chunks.push(event.data); };
-      const stopped = new Promise((resolve, reject) => {
-        activeRecorder.onstop = resolve;
-        activeRecorder.onerror = event => reject(event.error || new Error("MediaRecorder gagal."));
-      });
-      activeRecorder.start(1000);
-      logRender("Render dimulai: " + outW + "x" + outH + ", " + fps + " FPS, " + duration + " detik, " + mime + ". Mode " + selectedMode + ".");
-      $("exportStatus").textContent = "Merekam frame secara berurutan...";
-      const frameDelay = 1000 / fps;
+
+      const nativeResult = AndroidBridge.startNativeVideoEncoder(
+        outW, outH, exportFps, bitrate, filename
+      );
+      if (!nativeResult || !nativeResult.startsWith("OK:")) {
+        throw new Error((nativeResult || "Encoder gagal dimulai.").replace(/^ERROR:/, ""));
+      }
+      nativeStarted = true;
+      logRender("Encoder native AVC aktif: " + nativeResult.substring(3));
+      logRender("Render berbasis timestamp: " + outW + "x" + outH +
+        ", " + exportFps + " FPS, " + exportDuration + " detik. Output MP4.");
+
+      const renderContext = renderCanvas.getContext("2d", { willReadFrequently: true });
+      if (!renderContext) throw new Error("Tidak dapat membaca frame Canvas.");
+
+      // Setiap frame diberi timestamp timeline. Kecepatan encoding tidak
+      // mengubah durasi media; proses boleh lebih lama dari durasi video.
+      const chunkSize = 192 * 1024;
       for (let frame = 0; frame < frameCount; frame++) {
-        if (exportCancelled) break;
-        engine.renderAt(frame / fps);
+        if (exportCancelled) throw new Error("Render dibatalkan.");
+
+        const frameTime = frame / exportFps;
+        engine.renderAt(frameTime);
+
+        if (!AndroidBridge.beginNativeFrame()) {
+          throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan frame.");
+        }
+
+        const pixels = renderContext.getImageData(0, 0, outW, outH).data;
+        for (let offset = 0; offset < pixels.length; offset += chunkSize) {
+          const end = Math.min(offset + chunkSize, pixels.length);
+          let binary = "";
+          for (let i = offset; i < end; i++) {
+            binary += String.fromCharCode(pixels[i]);
+          }
+          if (!AndroidBridge.writeNativeFrameChunk(btoa(binary))) {
+            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data frame ke encoder.");
+          }
+        }
+
+        const timestampUs = Math.round(frame * 1000000 / exportFps);
+        if (!AndroidBridge.submitNativeFrame(timestampUs)) {
+          throw new Error(AndroidBridge.getNativeEncoderError() || "Encoder gagal memproses frame.");
+        }
+
         const progress = Math.round((frame + 1) / frameCount * 100);
         $("exportProgressBar").style.width = progress + "%";
-        $("exportStatus").textContent = "Render " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
-        await new Promise(resolve => setTimeout(resolve, frameDelay));
-      }
-      activeRecorder.stop(); await stopped;
-      stream.getTracks().forEach(track => track.stop());
-      if (exportCancelled) { $("exportStatus").textContent = "Render dibatalkan."; logRender("Render dibatalkan pengguna."); return; }
-      const blob = new Blob(chunks, {type:mime});
-      const ext = mime.startsWith("video/mp4") ? "mp4" : "webm";
-      const filename = "MotionForge-" + Date.now() + "." + ext;
+        $("exportStatus").textContent =
+          "Encoding MP4 " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
+        logRender("Frame " + (frame + 1) + "/" + frameCount + " · " + frameTime.toFixed(3) + "s");
 
-      await saveBlobToAndroid(blob, filename, mime);
+        // Beri kesempatan UI memperbarui progress dan menerima tombol batal.
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+
+      if (exportCancelled) throw new Error("Render dibatalkan.");
+      $("exportStatus").textContent = "Menyelesaikan MP4...";
+      if (!AndroidBridge.finishNativeVideoEncoder()) {
+        nativeStarted = false;
+        throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyelesaikan MP4.");
+      }
+      nativeStarted = false;
 
       const link = $("downloadVideo");
       link.hidden = false;
       link.removeAttribute("href");
       link.textContent = "TERSIMPAN · " + filename;
-
       $("exportStatus").textContent =
-        "Video berhasil disimpan ke Download/MotionForge.";
-      logRender("Selesai. Output " + ext.toUpperCase() +
-        ", " + (blob.size / 1048576).toFixed(2) + " MB. Tersimpan di Download/MotionForge.");
+        "Video MP4 berhasil disimpan ke Download/MotionForge.";
+      $("exportProgressBar").style.width = "100%";
+      logRender("Selesai. " + frameCount + " frame, durasi timeline " +
+        duration + " detik. Tersimpan di Download/MotionForge/" + filename);
     } catch (error) {
-      $("exportStatus").textContent = "Render gagal: " + error.message; logRender("ERROR: " + error.message);
+      if (nativeStarted) {
+        try { AndroidBridge.cancelNativeVideoEncoder(); } catch (_) {}
+      }
+      const message = error && error.message ? error.message : String(error);
+      $("exportStatus").textContent = "Render gagal: " + message;
+      logRender("ERROR: " + message);
     } finally {
-      if (activeRecorder && activeRecorder.state !== "inactive") { try { activeRecorder.stop(); } catch (_) {} }
-      activeRecorder = null;
-      engine.setOutputSize(old.width, old.height);
-      draw(Math.min(currentTime, duration));
-      $("exportButton").disabled = false; $("cancelExportButton").disabled = true;
+      try {
+        engine.setRenderTarget(previewCanvas);
+        engine.setOutputSize(old.width, old.height);
+        draw(Math.min(currentTime, duration));
+      } catch (restoreError) {
+        logRender("Peringatan pemulihan preview: " + restoreError.message);
+      }
+      $("exportButton").disabled = false;
+      $("cancelExportButton").disabled = true;
     }
   }
 

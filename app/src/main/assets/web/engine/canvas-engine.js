@@ -1,8 +1,9 @@
 (function () {
   "use strict";
 
-  const canvas = document.getElementById("previewCanvas");
-  const ctx = canvas.getContext("2d", { alpha: false });
+  const previewCanvas = document.getElementById("previewCanvas");
+  let canvas = previewCanvas;
+  let ctx = canvas.getContext("2d", { alpha: false });
 
   let width = 640;
   let height = 360;
@@ -38,6 +39,19 @@
     canvas.width = width; canvas.height = height; invalidateUserCache(); renderAt(0);
   }
   function getOutputSize() { return { width, height }; }
+
+  // Render ke canvas terpisah agar preview editor tidak ikut berubah ukuran
+  // selama ekspor resolusi tinggi.
+  function setRenderTarget(targetCanvas) {
+    if (!targetCanvas || typeof targetCanvas.getContext !== "function") {
+      throw new Error("Render target Canvas tidak valid.");
+    }
+    canvas = targetCanvas;
+    ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    if (!ctx) throw new Error("Canvas 2D tidak tersedia pada render target.");
+    invalidateUserCache();
+    return true;
+  }
 
   function setScene(name, text) {
     userDraw = null;
@@ -184,6 +198,7 @@
     setRatio,
     setOutputSize,
     getOutputSize,
+    setRenderTarget,
     setScene,
     compileUserCode,
     getCanvas: function () { return canvas; },
