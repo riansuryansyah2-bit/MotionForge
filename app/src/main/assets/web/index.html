@@ -1,38 +1,108 @@
 <!DOCTYPE html>
 <html lang="id">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
-    <title>MotionForge</title>
-    <link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MotionForge Studio</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <main class="app">
-        <header>
-            <h1>MotionForge</h1>
-            <p>Motion Graphics Studio</p>
-        </header>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>MotionForge</h1>
+      <small>Motion Graphics Studio</small>
+    </div>
+    <span class="version">BETA 1.1</span>
+  </header>
 
-        <section class="workspace">
-            <div class="preview">
-                <canvas id="previewCanvas"></canvas>
-            </div>
+  <section class="panel preview-panel">
+    <div class="section-heading">
+      <h2>Preview Monitor</h2>
+      <span id="previewStatus">READY</span>
+    </div>
+    <div class="preview-wrap">
+      <canvas id="previewCanvas"></canvas>
+    </div>
+    <div class="time-readout">
+      <span id="currentTime">00:00.00</span>
+      <span id="totalTime">00:10.00</span>
+    </div>
+    <input id="timeline" type="range" min="0" max="10" value="0" step="0.01">
+    <div class="transport">
+      <button id="playButton">PLAY</button>
+      <button id="pauseButton" class="secondary">PAUSE</button>
+      <button id="stopButton" class="secondary">STOP</button>
+      <button id="resetButton" class="secondary">RESET</button>
+    </div>
+  </section>
 
-            <div class="controls">
-                <button id="playButton">Play</button>
-                <button id="resetButton">Reset</button>
-            </div>
-        </section>
+  <section class="panel">
+    <h2>Project Settings</h2>
+    <div class="settings-grid">
+      <label>Duration (seconds)
+        <input id="duration" type="number" min="1" max="120" value="10">
+        <small>Maksimal 120 detik</small>
+      </label>
+      <label>Frame Rate
+        <select id="fps">
+          <option value="24">24 FPS</option>
+          <option value="30" selected>30 FPS</option>
+          <option value="48">48 FPS</option>
+          <option value="60">60 FPS</option>
+        </select>
+        <small>Maksimal 60 FPS</small>
+      </label>
+      <label>Aspect Ratio
+        <select id="ratio">
+          <option value="16:9">16:9 Landscape</option>
+          <option value="9:16">9:16 Portrait</option>
+          <option value="1:1">1:1 Square</option>
+        </select>
+      </label>
+      <label>Target Resolution
+        <select id="resolution">
+          <option value="1280x720">720p HD</option>
+          <option value="1920x1080" selected>1080p Full HD</option>
+          <option value="2560x1440">2K QHD</option>
+          <option value="3840x2160">4K UHD</option>
+        </select>
+      </label>
+    </div>
+  </section>
 
-        <section class="editor">
-            <h2>Code Editor</h2>
-            <textarea id="codeEditor"
-                spellcheck="false"
-                placeholder="// Tulis kode animasi di sini"></textarea>
-        </section>
-    </main>
+  <section class="panel">
+    <h2>Animation Scene</h2>
+    <label>Template
+      <select id="template">
+        <option value="particles">Particle Motion</option>
+        <option value="text">Kinetic Typography</option>
+        <option value="orbit">Orbit Motion</option>
+      </select>
+    </label>
+    <label>Judul animasi
+      <input id="sceneTitle" type="text" maxlength="60" value="MOTION FORGE">
+    </label>
+    <div class="action-row">
+      <button id="applyButton" class="secondary">APPLY SCENE</button>
+      <button id="previewRenderButton">RENDER PREVIEW</button>
+    </div>
+    <p class="hint">Render Preview menjalankan simulasi timeline pada resolusi monitor yang lebih rendah. Periksa gerakan dan durasi sebelum ekspor final.</p>
+    <div id="renderInfo" class="render-info">Belum ada preview render.</div>
+  </section>
 
-    <script src="app.js"></script>
+  <section class="panel editor-panel">
+    <h2>Code Editor</h2>
+    <p class="hint">Editor kode akan dihubungkan ke sistem animasi kustom pada tahap berikutnya.</p>
+    <textarea id="codeEditor" spellcheck="false">// MotionForge
+// Pilih template animasi di atas.
+// Durasi maksimal: 120 detik.
+// FPS maksimal: 60.</textarea>
+  </section>
+
+  <footer>MotionForge Studio · Android</footer>
+</div>
+<script src="engine/canvas-engine.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
