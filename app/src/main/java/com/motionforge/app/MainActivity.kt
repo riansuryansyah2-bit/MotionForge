@@ -16,6 +16,7 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webViewClient = WebViewClient()
+            addJavascriptInterface(WebAppBridge(this@MainActivity), "AndroidBridge")
             loadUrl("file:///android_asset/web/index.html")
         }
 

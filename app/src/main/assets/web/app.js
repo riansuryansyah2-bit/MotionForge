@@ -247,8 +247,72 @@
   $("applyButton").addEventListener("click", applyScene);
   $("previewRenderButton").addEventListener("click", renderPreview);
   $("runCodeButton").addEventListener("click", runUserCode);
+  let lastClearedCode = null;
+
+  $("clearCodeButton").addEventListener("click", function () {
+    if (!editor.value) {
+      $("codeStatus").textContent = "Editor kode sudah kosong.";
+      return;
+    }
+    if (!window.confirm("Hapus seluruh kode animasi dari editor?")) return;
+
+    lastClearedCode = editor.value;
+    editor.value = "";
+    $("undoClearButton").disabled = false;
+    $("codeStatus").textContent = "Kode animasi dihapus. Tekan UNDO CLEAR untuk mengembalikannya.";
+    $("codeStatus").style.color = "";
+    editor.focus();
+  });
+
+  $("undoClearButton").addEventListener("click", function () {
+    if (lastClearedCode === null) return;
+    editor.value = lastClearedCode;
+    lastClearedCode = null;
+    $("undoClearButton").disabled = true;
+    $("codeStatus").textContent = "Kode sebelum Clear berhasil dipulihkan. Tekan RUN CODE untuk menjalankannya.";
+    $("codeStatus").style.color = "";
+    editor.focus();
+  });
+
+  $("pasteCodeButton").addEventListener("click", async function () {
+    let pastedText = "";
+    try {
+      if (window.AndroidBridge && typeof window.AndroidBridge.getClipboardText === "function") {
+        pastedText = window.AndroidBridge.getClipboardText() || "";
+      } else if (navigator.clipboard && navigator.clipboard.readText) {
+        pastedText = await navigator.clipboard.readText();
+      } else {
+        throw new Error("Akses clipboard tidak tersedia.");
+      }
+
+      if (!pastedText) {
+        $("codeStatus").textContent = "Clipboard kosong atau tidak berisi teks.";
+        return;
+      }
+
+      const start = editor.selectionStart;
+      const end = editor.selectionEnd;
+      if (typeof editor.setRangeText === "function") {
+        editor.setRangeText(pastedText, start, end, "end");
+      } else {
+        editor.value = editor.value.slice(0, start) + pastedText + editor.value.slice(end);
+        const cursor = start + pastedText.length;
+        editor.setSelectionRange(cursor, cursor);
+      }
+      editor.focus();
+      $("codeStatus").textContent = "Kode dari clipboard berhasil ditempel. Tekan RUN CODE untuk menjalankannya.";
+      $("codeStatus").style.color = "";
+    } catch (error) {
+      $("codeStatus").textContent = "Paste gagal: " + (error && error.message ? error.message : String(error)) +
+        ". Coba tempel melalui keyboard Android.";
+      $("codeStatus").style.color = "#ffb0a8";
+    }
+  });
+
   $("resetCodeButton").addEventListener("click", function () {
     editor.value = exampleCode;
+    lastClearedCode = null;
+    $("undoClearButton").disabled = true;
     $("codeStatus").textContent = "Contoh Canvas 2D dimuat. Tekan RUN CODE untuk menjalankan.";
     $("codeStatus").style.color = "";
   });

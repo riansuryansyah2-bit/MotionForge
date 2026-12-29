@@ -262,3 +262,14 @@ footer {
 @media (max-width: 360px) {
   .track-grid { grid-template-columns: 1fr 1fr; }
 }
+
+#undoClearButton:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+
+#codeEditor {
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
