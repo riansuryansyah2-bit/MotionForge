@@ -136,10 +136,12 @@
     <textarea id="codeEditor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
     <div class="action-row">
       <button id="runCodeButton">RUN CODE</button>
-      <button id="pasteCodeButton" class="secondary">PASTE</button>
-      <button id="clearCodeButton" class="secondary">CLEAR</button>
-      <button id="undoClearCodeButton" class="secondary" disabled>UNDO CLEAR</button>
       <button id="resetCodeButton" class="secondary">LOAD EXAMPLE</button>
+    </div>
+    <div class="action-row">
+      <button id="clearCodeButton" class="secondary" type="button">CLEAR</button>
+      <button id="undoClearCodeButton" class="secondary" type="button" disabled>UNDO CLEAR</button>
+      <button id="pasteCodeButton" class="secondary" type="button">PASTE</button>
     </div>
     <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
     <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
