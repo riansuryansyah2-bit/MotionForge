@@ -251,8 +251,12 @@
   // Clear/Paste code tools. Register once during app initialization.
   let clearedCodeSnapshot = null;
   $("clearCodeButton").addEventListener("click", () => {
-    if (!editor.value) return;
-    if (!window.confirm("Hapus seluruh kode di editor?")) return;
+    if (!editor.value) {
+      $("codeStatus").textContent = "Editor sudah kosong.";
+      return;
+    }
+    // Do not use window.confirm(): MainActivity does not install a WebChromeClient,
+    // so Android WebView may not display the confirmation dialog.
     clearedCodeSnapshot = editor.value;
     editor.value = "";
     $("undoClearCodeButton").disabled = false;

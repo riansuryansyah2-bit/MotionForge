@@ -109,7 +109,9 @@ class VideoEncoder(private val context: Context) {
             try {
                 val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 val video = caps.videoCapabilities ?: continue
-                if (!video.areSizeAndRateSupported(w, h, rate.toDouble())) continue
+                // Check dimensions first. Some Android codec implementations report
+                // conservative rate limits here; configure() is the real acceptance test.
+                if (!video.areSizeSupported(w, h)) continue
                 val preferred = intArrayOf(
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
