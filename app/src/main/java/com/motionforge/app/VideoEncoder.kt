@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import java.io.File
 import java.io.FileInputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -41,6 +42,8 @@ class VideoEncoder(private val context: Context) {
     private var outputName = "MotionForge-export.mp4"
     private var finished = false
     private var lastPresentationTimeUs = 0L
+    // Mode WebCodecs: frame sudah berupa H.264, di sini hanya ditulis ke MP4.
+    private var externalMode = false
 
     // Konversi warna dibagi ke beberapa inti CPU.
     private val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, 6)
@@ -103,6 +106,69 @@ class VideoEncoder(private val context: Context) {
             throw t
         }
     }
+
+    @Synchronized
+    fun startExternal(w: Int, h: Int, frameRate: Int, fileName: String) {
+        cancel()
+        width = w
+        height = h
+        fps = frameRate
+        outputName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "MotionForge-export.mp4" }
+        val file = File(context.cacheDir, "motionforge-${System.currentTimeMillis()}.mp4")
+        tempFile = file
+        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        externalMode = true
+    }
+
+    @Synchronized
+    fun writeEncoded(encoded: String, timeUs: Long, keyFrame: Boolean): Boolean {
+        if (!externalMode) return false
+        val m = muxer ?: return false
+        val units = splitNalUnits(Base64.decode(encoded, Base64.DEFAULT))
+        if (!muxerStarted) {
+            val sps = units.firstOrNull { nalType(it) == 7 } ?: return false
+            val pps = units.firstOrNull { nalType(it) == 8 } ?: return false
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+            trackIndex = m.addTrack(format)
+            m.start()
+            muxerStarted = true
+        }
+        // Hanya data gambar (slice) yang ditulis; SPS/PPS sudah ada di format track.
+        val slices = units.filter { nalType(it) in 1..5 }
+        if (slices.isEmpty()) return false
+        val sample = ByteBuffer.allocate(slices.sumOf { it.size })
+        slices.forEach { sample.put(it) }
+        sample.flip()
+        val info = MediaCodec.BufferInfo()
+        info.set(0, sample.limit(), timeUs, if (keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+        m.writeSampleData(trackIndex, sample, info)
+        return true
+    }
+
+    /** Memecah data Annex B; tiap hasil diawali start code 00 00 00 01. */
+    private fun splitNalUnits(data: ByteArray): List<ByteArray> {
+        val starts = ArrayList<Pair<Int, Int>>() // posisi start code, posisi isi
+        var i = 0
+        while (i + 2 < data.size) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                val begin = if (i > 0 && data[i - 1].toInt() == 0) i - 1 else i
+                starts.add(Pair(begin, i + 3))
+                i += 3
+            } else {
+                i++
+            }
+        }
+        return starts.indices.mapNotNull { n ->
+            val from = starts[n].second
+            val to = if (n + 1 < starts.size) starts[n + 1].first else data.size
+            if (to > from) byteArrayOf(0, 0, 0, 1) + data.copyOfRange(from, to) else null
+        }
+    }
+
+    private fun nalType(unit: ByteArray): Int = unit[4].toInt() and 31
 
     private fun findEncoder(w: Int, h: Int, rate: Int): Pair<MediaCodecInfo, Int>? {
         val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.sortedBy { codecInfo ->
@@ -290,6 +356,19 @@ class VideoEncoder(private val context: Context) {
 
     @Synchronized
     fun finishToFile(): File? {
+        if (externalMode) {
+            val m = muxer ?: return null
+            if (!muxerStarted) throw IllegalStateException("Tidak ada frame video yang berhasil ditulis.")
+            m.stop()
+            m.release()
+            muxer = null
+            muxerStarted = false
+            externalMode = false
+            val result = tempFile ?: return null
+            tempFile = null
+            finished = true
+            return result
+        }
         val enc = codec ?: return null
         if (frameBytes != null) throw IllegalStateException("Frame terakhir belum lengkap.")
         val inputIndex = enc.dequeueInputBuffer(10_000)
@@ -368,6 +447,7 @@ class VideoEncoder(private val context: Context) {
         try { muxer?.release() } catch (_: Throwable) {}
         muxer = null
         muxerStarted = false
+        externalMode = false
         trackIndex = -1
         frameBytes = null
         rgbaBuffer = null

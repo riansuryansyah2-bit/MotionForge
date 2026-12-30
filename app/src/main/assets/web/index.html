@@ -13,7 +13,7 @@
       <h1>MotionForge</h1>
       <small>Motion Graphics Studio</small>
     </div>
-    <span class="version">BETA 1.1</span>
+    <span class="version">BETA 1.2</span>
   </header>
 
   <section class="panel preview-panel">
@@ -60,20 +60,13 @@
           <option value="1:1">1:1 Square</option>
         </select>
       </label>
-      <label>Target Resolution
-        <select id="resolution">
-          <option value="1280x720">720p HD</option>
-          <option value="1920x1080" selected>1080p Full HD</option>
-          <option value="2560x1440">2K QHD</option>
-          <option value="3840x2160">4K UHD</option>
-        </select>
-      </label>
     </div>
   </section>
 
 
   <section class="panel render-config-panel">
     <h2>PRESET RESOLUSI & EXPORT</h2>
+    <input type="hidden" id="resolution" value="1920x1080">
     <div class="preset-grid">
       <button class="preset-btn" data-size="1280x720">HD 720p <small>1280×720 · 8 Mbps</small></button>
       <button class="preset-btn active" data-size="1920x1080">FHD 1080p <small>1920×1080 · 16 Mbps</small></button>
@@ -127,7 +120,7 @@
     <div id="audioTracks" class="audio-tracks">
       <div class="empty-audio">Belum ada audio. Pilih file untuk menambahkan track.</div>
     </div>
-    <div id="audioStatus" class="render-info">Audio siap ditambahkan. Audio saat ini hanya untuk preview; belum ikut diekspor ke MP4.</div>
+    <div id="audioStatus" class="render-info">Audio siap ditambahkan. Audio ikut diekspor ke MP4.</div>
   </section>
 
   <section class="panel editor-panel">
@@ -151,6 +144,7 @@
   <footer>MotionForge Studio · Android</footer>
 </div>
 <script src="engine/canvas-engine.js"></script>
-<script src="engine/audio-engine.js"></script>\n<script src="app.js"></script>
+<script src="engine/audio-engine.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

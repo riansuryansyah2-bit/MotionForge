@@ -40,6 +40,31 @@ class WebAppBridge(context: Context) {
     }
 
     @JavascriptInterface
+    fun startWebCodecsVideo(width: Int, height: Int, fps: Int, fileName: String): Boolean {
+        return try {
+            nativeEncoderError = ""
+            exportFileName = fileName
+            videoEncoder.startExternal(width, height, fps, fileName)
+            true
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menyiapkan MP4."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun writeWebCodecsChunk(base64Data: String, timestampUs: Long, keyFrame: Boolean): Boolean {
+        return try {
+            val ok = videoEncoder.writeEncoded(base64Data, timestampUs, keyFrame)
+            if (!ok) nativeEncoderError = "Data video H.264 tidak dikenali."
+            ok
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menulis frame."
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun beginNativeFrame(): Boolean {
         return try { videoEncoder.beginFrame() } catch (e: Exception) {
             nativeEncoderError = e.message ?: "Gagal menyiapkan frame."

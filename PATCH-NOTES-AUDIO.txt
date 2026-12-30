@@ -24,3 +24,9 @@ Optimasi kecepatan ekspor:
 - app.js: Base64 dibuat per blok 32 KB (video dan audio); progres/log tiap 10 frame.
 - VideoEncoder.kt: konversi RGBA ke YUV dibagi ke beberapa inti CPU (maks. 6).
 - Sintaks app.js dicek dengan Node.js. Kotlin BELUM dikompilasi; kecepatan belum diukur.
+
+BETA 1.2:
+- Mode cepat WebCodecs (H.264) dengan cadangan otomatis ke cara lama.
+- Pilihan resolusi hanya di bagian Preset.
+- Tata letak tidak lagi tertimpa status bar.
+- Belum diuji di HP; Kotlin belum dikompilasi.

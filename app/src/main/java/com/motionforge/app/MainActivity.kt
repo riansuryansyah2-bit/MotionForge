@@ -2,12 +2,14 @@ package com.motionforge.app
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 
 class MainActivity : Activity() {
 
@@ -50,7 +52,12 @@ class MainActivity : Activity() {
             loadUrl("file:///android_asset/web/index.html")
         }
 
-        setContentView(webView)
+        // Beri jarak dari status bar dan tombol navigasi.
+        val root = FrameLayout(this)
+        root.fitsSystemWindows = true
+        root.setBackgroundColor(Color.rgb(11, 12, 16))
+        root.addView(webView)
+        setContentView(root)
     }
 
     @Deprecated("Deprecated in Android API")

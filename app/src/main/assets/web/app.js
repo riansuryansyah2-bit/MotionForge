@@ -321,6 +321,91 @@
     }
     return btoa(parts.join(""));
   }
+  // Jalur cepat: canvas langsung ke encoder H.264, Android hanya menulis MP4.
+  // Mengembalikan false jika WebView tidak mendukung.
+  async function encodeWithWebCodecs(canvas, w, h, rate, bitrate, filename, frameCount) {
+    if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined" ||
+        typeof AndroidBridge.startWebCodecsVideo !== "function") return false;
+
+    let config = null;
+    for (const codec of ["avc1.420034", "avc1.420033", "avc1.420028"]) {
+      const candidate = {
+        codec: codec, width: w, height: h, bitrate: bitrate,
+        framerate: rate, avc: { format: "annexb" }
+      };
+      const support = await VideoEncoder.isConfigSupported(candidate);
+      if (support.supported) { config = candidate; break; }
+    }
+    if (!config) return false;
+
+    if (!AndroidBridge.startWebCodecsVideo(w, h, rate, filename)) {
+      throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan MP4.");
+    }
+
+    let failure = null;
+    let written = 0;
+    const encoder = new VideoEncoder({
+      output: chunk => {
+        if (failure) return;
+        try {
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          if (!AndroidBridge.writeWebCodecsChunk(toBase64(data), chunk.timestamp, chunk.type === "key")) {
+            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menulis frame.");
+          }
+          written++;
+        } catch (error) { failure = error; }
+      },
+      error: error => { failure = error; }
+    });
+
+    // Batas waktu agar encoder yang macet bisa dialihkan ke cara lama.
+    const limit = (promise, ms) => Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Encoder tidak merespons.")), ms))
+    ]);
+
+    try {
+      encoder.configure(config);
+      logRender("Mode cepat (WebCodecs): " + config.codec);
+      for (let frame = 0; frame < frameCount; frame++) {
+        if (exportCancelled) throw new Error("Render dibatalkan.");
+        if (failure) throw failure;
+
+        engine.renderAt(frame / rate);
+        const videoFrame = new VideoFrame(canvas, {
+          timestamp: Math.round(frame * 1000000 / rate),
+          duration: Math.round(1000000 / rate)
+        });
+        try {
+          encoder.encode(videoFrame, { keyFrame: frame % rate === 0 });
+        } finally {
+          videoFrame.close();
+        }
+
+        const waitStart = performance.now();
+        while (encoder.encodeQueueSize > 4 && !failure) {
+          if (performance.now() - waitStart > 15000) throw new Error("Encoder tidak merespons.");
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+
+        if (frame % 10 === 0 || frame === frameCount - 1) {
+          const progress = Math.round((frame + 1) / frameCount * 100);
+          $("exportProgressBar").style.width = progress + "%";
+          $("exportStatus").textContent =
+            "Render cepat " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }
+      await limit(encoder.flush(), 30000);
+      if (failure) throw failure;
+      if (written !== frameCount) throw new Error("Jumlah frame tidak lengkap.");
+      return true;
+    } finally {
+      if (encoder.state !== "closed") encoder.close();
+    }
+  }
+
   function logRender(message) {
     const box = $("renderLogs");
     if (box) box.textContent = (box.textContent + "\n[" + new Date().toLocaleTimeString() + "] " + message).slice(-5000);
@@ -381,6 +466,20 @@
       engine.setRenderTarget(renderCanvas);
       engine.setOutputSize(outW, outH);
 
+      const startedAt = performance.now();
+      let fast = false;
+      try {
+        nativeStarted = true;
+        fast = await encodeWithWebCodecs(renderCanvas, outW, outH, exportFps, bitrate, filename, frameCount);
+      } catch (error) {
+        if (exportCancelled) throw error;
+        logRender("Mode cepat gagal: " + error.message + " Beralih ke cara lama.");
+      }
+
+      if (!fast) {
+        AndroidBridge.cancelNativeVideoEncoder();
+        nativeStarted = false;
+        logRender("Memakai mode lama (lebih lambat).");
       const nativeResult = AndroidBridge.startNativeVideoEncoder(
         outW, outH, exportFps, bitrate, filename
       );
@@ -434,6 +533,8 @@
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
+      }
+
       if (exportCancelled) throw new Error("Render dibatalkan.");
       const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
       if (audioCount > 0) {
@@ -474,6 +575,10 @@
       $("exportStatus").textContent =
         "Video MP4 berhasil disimpan ke Download/MotionForge.";
       $("exportProgressBar").style.width = "100%";
+      logRender((fast ? "Mode cepat" : "Mode lama") + " · waktu render " +
+        ((performance.now() - startedAt) / 1000).toFixed(1) + " detik.");
+      $("exportStatus").textContent += " (" + (fast ? "mode cepat" : "mode lama") + ", " +
+        ((performance.now() - startedAt) / 1000).toFixed(1) + " detik)";
       logRender("Selesai. " + frameCount + " frame, durasi timeline " +
         duration + " detik. Tersimpan di Download/MotionForge/" + filename);
     } catch (error) {
