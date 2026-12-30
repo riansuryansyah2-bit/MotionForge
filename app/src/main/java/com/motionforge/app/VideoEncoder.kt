@@ -26,6 +26,9 @@ class VideoEncoder(private val context: Context) {
     private var trackIndex = -1
     private var tempFile: File? = null
     private var frameBytes: ByteArray? = null
+    // Reuse both RGBA and YUV buffers between frames to reduce allocation and GC pressure.
+    private var rgbaBuffer: ByteArray? = null
+    private var yuvBuffer: ByteArray? = null
     private var frameOffset = 0
     private var width = 0
     private var height = 0
@@ -59,6 +62,7 @@ class VideoEncoder(private val context: Context) {
         val heightAlignment = videoCaps.heightAlignment.coerceAtLeast(1)
         stride = ((w + widthAlignment - 1) / widthAlignment) * widthAlignment
         sliceHeight = ((h + heightAlignment - 1) / heightAlignment) * heightAlignment
+        yuvBuffer = ByteArray(stride * sliceHeight * 3 / 2)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
@@ -121,7 +125,9 @@ class VideoEncoder(private val context: Context) {
     @Synchronized
     fun beginFrame(): Boolean {
         if (codec == null || finished) return false
-        frameBytes = ByteArray(width * height * 4)
+        val required = width * height * 4
+        if (rgbaBuffer == null || rgbaBuffer!!.size != required) rgbaBuffer = ByteArray(required)
+        frameBytes = rgbaBuffer
         frameOffset = 0
         return true
     }
@@ -147,7 +153,8 @@ class VideoEncoder(private val context: Context) {
             frameBytes = null
             return false
         }
-        val yuv = rgbaToYuv(rgba)
+        val yuv = yuvBuffer ?: return false
+        convertRgbaToYuv(rgba, yuv)
         frameBytes = null
 
         val enc = codec ?: return false
@@ -168,19 +175,25 @@ class VideoEncoder(private val context: Context) {
         return true
     }
 
-    private fun rgbaToYuv(rgba: ByteArray): ByteArray {
+    /** Converts into a reusable YUV420 buffer instead of allocating one per frame. */
+    private fun convertRgbaToYuv(rgba: ByteArray, out: ByteArray) {
         val yPlaneSize = stride * sliceHeight
-        val out = ByteArray(yPlaneSize + yPlaneSize / 2)
         val planar = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
 
+        // Precomputed channel contributions avoid repeated multiplications in the hot pixel loop.
+        val yR = IntArray(256) { 66 * it }
+        val yG = IntArray(256) { 129 * it }
+        val yB = IntArray(256) { 25 * it }
         for (row in 0 until height) {
+            var src = row * width * 4
+            var dst = row * stride
             for (col in 0 until width) {
-                val p = (row * width + col) * 4
-                val r = rgba[p].toInt() and 255
-                val g = rgba[p + 1].toInt() and 255
-                val b = rgba[p + 2].toInt() and 255
-                val y = (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(0, 255)
-                out[row * stride + col] = y.toByte()
+                val r = rgba[src].toInt() and 255
+                val g = rgba[src + 1].toInt() and 255
+                val b = rgba[src + 2].toInt() and 255
+                out[dst] = ((((yR[r] + yG[g] + yB[b] + 128) shr 8) + 16).coerceIn(0, 255)).toByte()
+                src += 4
+                dst++
             }
         }
 
@@ -191,31 +204,30 @@ class VideoEncoder(private val context: Context) {
                 var rSum = 0
                 var gSum = 0
                 var bSum = 0
+                var p = (row * width + col) * 4
+                val rowStep = width * 4
                 for (dy in 0..1) {
-                    for (dx in 0..1) {
-                        val p = ((row + dy) * width + col + dx) * 4
-                        rSum += rgba[p].toInt() and 255
-                        gSum += rgba[p + 1].toInt() and 255
-                        bSum += rgba[p + 2].toInt() and 255
-                    }
+                    val q = p + dy * rowStep
+                    rSum += (rgba[q].toInt() and 255) + (rgba[q + 4].toInt() and 255)
+                    gSum += (rgba[q + 1].toInt() and 255) + (rgba[q + 5].toInt() and 255)
+                    bSum += (rgba[q + 2].toInt() and 255) + (rgba[q + 6].toInt() and 255)
                 }
-                val r = rSum / 4
-                val g = gSum / 4
-                val b = bSum / 4
-                val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255)
-                val vv = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255)
+                val r = rSum shr 2
+                val g = gSum shr 2
+                val b = bSum shr 2
+                val u = (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
+                val v = (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(0, 255).toByte()
                 if (planar) {
                     val index = (row / 2) * (stride / 2) + (col / 2)
-                    out[uOffset + index] = u.toByte()
-                    out[vOffset + index] = vv.toByte()
+                    out[uOffset + index] = u
+                    out[vOffset + index] = v
                 } else {
-                    val index = (row / 2) * stride + col
-                    out[yPlaneSize + index] = u.toByte()
-                    out[yPlaneSize + index + 1] = vv.toByte()
+                    val index = yPlaneSize + (row / 2) * stride + col
+                    out[index] = u
+                    out[index + 1] = v
                 }
             }
         }
-        return out
     }
 
     private fun drain(endOfStream: Boolean): Boolean {
@@ -332,6 +344,8 @@ class VideoEncoder(private val context: Context) {
         muxerStarted = false
         trackIndex = -1
         frameBytes = null
+        rgbaBuffer = null
+        yuvBuffer = null
         frameOffset = 0
         tempFile?.delete()
         tempFile = null

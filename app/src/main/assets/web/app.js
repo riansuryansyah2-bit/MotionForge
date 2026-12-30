@@ -247,6 +247,47 @@
   $("applyButton").addEventListener("click", applyScene);
   $("previewRenderButton").addEventListener("click", renderPreview);
   $("runCodeButton").addEventListener("click", runUserCode);
+
+  // Clear/Paste code tools. Register once during app initialization.
+  let clearedCodeSnapshot = null;
+  $("clearCodeButton").addEventListener("click", () => {
+    if (!editor.value) return;
+    if (!window.confirm("Hapus seluruh kode di editor?")) return;
+    clearedCodeSnapshot = editor.value;
+    editor.value = "";
+    $("undoClearCodeButton").disabled = false;
+    $("codeStatus").textContent = "Kode dihapus. Tekan UNDO CLEAR untuk memulihkan.";
+    editor.focus();
+  });
+
+  $("undoClearCodeButton").addEventListener("click", () => {
+    if (clearedCodeSnapshot === null) return;
+    editor.value = clearedCodeSnapshot;
+    clearedCodeSnapshot = null;
+    $("undoClearCodeButton").disabled = true;
+    $("codeStatus").textContent = "Kode sebelumnya dipulihkan. Tekan RUN CODE untuk menjalankannya.";
+    editor.focus();
+  });
+
+  $("pasteCodeButton").addEventListener("click", async () => {
+    try {
+      let pasted = "";
+      if (window.AndroidBridge && typeof AndroidBridge.getClipboardText === "function") {
+        pasted = AndroidBridge.getClipboardText() || "";
+      } else if (navigator.clipboard && navigator.clipboard.readText) {
+        pasted = await navigator.clipboard.readText();
+      }
+      if (!pasted) {
+        $("codeStatus").textContent = "Clipboard kosong atau akses clipboard ditolak.";
+        return;
+      }
+      editor.setRangeText(pasted, editor.selectionStart, editor.selectionEnd, "end");
+      editor.focus();
+      $("codeStatus").textContent = "Kode ditempel dari clipboard. Tekan RUN CODE untuk menjalankannya.";
+    } catch (error) {
+      $("codeStatus").textContent = "Gagal membaca clipboard: " + (error.message || error);
+    }
+  });
   $("resetCodeButton").addEventListener("click", function () {
     editor.value = exampleCode;
     $("codeStatus").textContent = "Contoh Canvas 2D dimuat. Tekan RUN CODE untuk menjalankan.";
