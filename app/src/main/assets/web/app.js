@@ -312,6 +312,15 @@
 
 
   let exportCancelled = false;
+
+  // Ubah potongan byte menjadi Base64 per blok 32 KB, bukan per byte.
+  function toBase64(bytes) {
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += 32768) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 32768)));
+    }
+    return btoa(parts.join(""));
+  }
   function logRender(message) {
     const box = $("renderLogs");
     if (box) box.textContent = (box.textContent + "\n[" + new Date().toLocaleTimeString() + "] " + message).slice(-5000);
@@ -402,11 +411,7 @@
         const pixels = renderContext.getImageData(0, 0, outW, outH).data;
         for (let offset = 0; offset < pixels.length; offset += chunkSize) {
           const end = Math.min(offset + chunkSize, pixels.length);
-          let binary = "";
-          for (let i = offset; i < end; i++) {
-            binary += String.fromCharCode(pixels[i]);
-          }
-          if (!AndroidBridge.writeNativeFrameChunk(btoa(binary))) {
+          if (!AndroidBridge.writeNativeFrameChunk(toBase64(pixels.subarray(offset, end)))) {
             throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data frame ke encoder.");
           }
         }
@@ -416,13 +421,16 @@
           throw new Error(AndroidBridge.getNativeEncoderError() || "Encoder gagal memproses frame.");
         }
 
-        const progress = Math.round((frame + 1) / frameCount * 100);
-        $("exportProgressBar").style.width = progress + "%";
-        $("exportStatus").textContent =
-          "Encoding MP4 " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
-        logRender("Frame " + (frame + 1) + "/" + frameCount + " · " + frameTime.toFixed(3) + "s");
+        // Perbarui layar tiap 10 frame saja agar tidak memperlambat render.
+        if (frame % 10 === 0 || frame === frameCount - 1) {
+          const progress = Math.round((frame + 1) / frameCount * 100);
+          $("exportProgressBar").style.width = progress + "%";
+          $("exportStatus").textContent =
+            "Encoding MP4 " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
+          logRender("Frame " + (frame + 1) + "/" + frameCount + " · " + frameTime.toFixed(3) + "s");
+        }
 
-        // Beri kesempatan UI memperbarui progress dan menerima tombol batal.
+        // Beri kesempatan UI menerima tombol batal.
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
@@ -439,9 +447,7 @@
         for (let offset = 0; offset < wav.length; offset += audioChunkSize) {
           if (exportCancelled) throw new Error("Render dibatalkan.");
           const end = Math.min(offset + audioChunkSize, wav.length);
-          let binary = "";
-          for (let i = offset; i < end; i++) binary += String.fromCharCode(wav[i]);
-          if (!AndroidBridge.writeNativeAudioChunk(btoa(binary))) {
+          if (!AndroidBridge.writeNativeAudioChunk(toBase64(wav.subarray(offset, end)))) {
             throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
           }
           const progress = Math.round((offset + (end - offset)) / wav.length * 100);

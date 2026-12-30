@@ -19,3 +19,8 @@ Important verification note:
 - Audio mix uses an OfflineAudioContext buffer; long projects with many tracks can
   use substantial RAM. If Android WebView cannot decode a particular audio format,
   convert that source to MP3, M4A/AAC or WAV before importing.
+
+Optimasi kecepatan ekspor:
+- app.js: Base64 dibuat per blok 32 KB (video dan audio); progres/log tiap 10 frame.
+- VideoEncoder.kt: konversi RGBA ke YUV dibagi ke beberapa inti CPU (maks. 6).
+- Sintaks app.js dicek dengan Node.js. Kotlin BELUM dikompilasi; kecepatan belum diukur.

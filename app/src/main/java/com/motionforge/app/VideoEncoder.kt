@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.util.Base64
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /**
  * Sequential RGBA -> YUV420 -> AVC encoder.
@@ -39,6 +41,13 @@ class VideoEncoder(private val context: Context) {
     private var outputName = "MotionForge-export.mp4"
     private var finished = false
     private var lastPresentationTimeUs = 0L
+
+    // Konversi warna dibagi ke beberapa inti CPU.
+    private val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, 6)
+    private val pool = Executors.newFixedThreadPool(workers)
+    private val yR = IntArray(256) { 66 * it }
+    private val yG = IntArray(256) { 129 * it }
+    private val yB = IntArray(256) { 25 * it }
 
     @Synchronized
     fun start(w: Int, h: Int, frameRate: Int, bitRate: Int, fileName: String): String {
@@ -177,16 +186,24 @@ class VideoEncoder(private val context: Context) {
         return true
     }
 
-    /** Converts into a reusable YUV420 buffer instead of allocating one per frame. */
+    /** Converts into a reusable YUV420 buffer, one horizontal band per worker. */
     private fun convertRgbaToYuv(rgba: ByteArray, out: ByteArray) {
+        // Tinggi selalu genap; tiap pita dimulai di baris genap agar blok 2x2 tidak terpotong.
+        val pairs = height / 2
+        val tasks = (0 until workers).map { i ->
+            Callable {
+                convertRows(rgba, out, pairs * i / workers * 2, pairs * (i + 1) / workers * 2)
+            }
+        }
+        // invokeAll menunggu semua pita selesai; get() meneruskan error dari worker.
+        pool.invokeAll(tasks).forEach { it.get() }
+    }
+
+    private fun convertRows(rgba: ByteArray, out: ByteArray, fromRow: Int, toRow: Int) {
         val yPlaneSize = stride * sliceHeight
         val planar = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
 
-        // Precomputed channel contributions avoid repeated multiplications in the hot pixel loop.
-        val yR = IntArray(256) { 66 * it }
-        val yG = IntArray(256) { 129 * it }
-        val yB = IntArray(256) { 25 * it }
-        for (row in 0 until height) {
+        for (row in fromRow until toRow) {
             var src = row * width * 4
             var dst = row * stride
             for (col in 0 until width) {
@@ -201,7 +218,7 @@ class VideoEncoder(private val context: Context) {
 
         val uOffset = yPlaneSize
         val vOffset = yPlaneSize + (stride / 2) * (sliceHeight / 2)
-        for (row in 0 until height step 2) {
+        for (row in fromRow until toRow step 2) {
             for (col in 0 until width step 2) {
                 var rSum = 0
                 var gSum = 0
