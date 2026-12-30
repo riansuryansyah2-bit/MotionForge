@@ -272,8 +272,8 @@ class VideoEncoder(private val context: Context) {
     }
 
     @Synchronized
-    fun finish(): Boolean {
-        val enc = codec ?: return false
+    fun finishToFile(): File? {
+        val enc = codec ?: return null
         if (frameBytes != null) throw IllegalStateException("Frame terakhir belum lengkap.")
         val inputIndex = enc.dequeueInputBuffer(10_000)
         if (inputIndex < 0) throw IllegalStateException("Encoder tidak siap menerima akhir stream.")
@@ -283,7 +283,7 @@ class VideoEncoder(private val context: Context) {
         try { enc.release() } catch (_: Throwable) {}
         codec = null
 
-        val m = muxer ?: return false
+        val m = muxer ?: return null
         if (!muxerStarted) {
             m.release()
             muxer = null
@@ -294,11 +294,18 @@ class VideoEncoder(private val context: Context) {
         muxer = null
         muxerStarted = false
 
-        val file = tempFile ?: return false
+        val file = tempFile ?: return null
+        tempFile = null
+        finished = true
+        return file
+    }
+
+
+    @Synchronized
+    fun finish(): Boolean {
+        val file = finishToFile() ?: return false
         val saved = copyToDownloads(file, outputName)
         file.delete()
-        tempFile = null
-        finished = saved
         return saved
     }
 

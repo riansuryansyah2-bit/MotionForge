@@ -175,6 +175,68 @@
     event.target.value = "";
   });
 
+  async function exportWav(durationSeconds, sampleRate = 44100) {
+    const duration = Math.max(0, Math.min(120, Number(durationSeconds) || 0));
+    if (!tracks.length || duration <= 0) return null;
+    const frames = Math.ceil(duration * sampleRate);
+    const offline = new OfflineAudioContext(2, frames, sampleRate);
+    const decoder = new AudioContext({ sampleRate });
+    for (const track of tracks) {
+      if (track.muted || track.volume <= 0 || track.start >= duration) continue;
+      const sourceBytes = await track.file.arrayBuffer();
+      const decoded = await decoder.decodeAudioData(sourceBytes.slice(0));
+      const trimStart = Math.max(0, Math.min(decoded.duration, track.trimIn || 0));
+      const trimEnd = Math.max(trimStart, Math.min(decoded.duration,
+        track.trimOut > 0 ? track.trimOut : decoded.duration));
+      const segment = trimEnd - trimStart;
+      if (segment <= 0) continue;
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.loop = !!track.loop;
+      source.loopStart = trimStart;
+      source.loopEnd = trimEnd;
+      const gain = offline.createGain();
+      const startAt = Math.max(0, track.start);
+      const stopAt = Math.min(duration, startAt + (track.loop ? duration : segment));
+      const base = Math.max(0, Math.min(2, track.volume));
+      gain.gain.setValueAtTime(0, startAt);
+      if (track.fadeIn > 0) {
+        gain.gain.linearRampToValueAtTime(base, Math.min(stopAt, startAt + track.fadeIn));
+      } else {
+        gain.gain.setValueAtTime(base, startAt);
+      }
+      if (!track.loop && track.fadeOut > 0) {
+        const fadeStart = Math.max(startAt, stopAt - track.fadeOut);
+        gain.gain.setValueAtTime(base, fadeStart);
+        gain.gain.linearRampToValueAtTime(0, stopAt);
+      }
+      source.connect(gain).connect(offline.destination);
+      source.start(startAt, trimStart);
+      source.stop(stopAt);
+    }
+    await decoder.close();
+    const rendered = await offline.startRendering();
+    const left = rendered.getChannelData(0);
+    const right = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : left;
+    const dataBytes = frames * 4;
+    const wav = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(wav);
+    const write = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+    write(0, 'RIFF'); view.setUint32(4, 36 + dataBytes, true); write(8, 'WAVE');
+    write(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+    view.setUint16(22, 2, true); view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 4, true); view.setUint16(32, 4, true);
+    view.setUint16(34, 16, true); write(36, 'data'); view.setUint32(40, dataBytes, true);
+    let offset = 44;
+    for (let i = 0; i < frames; i++) {
+      const l = Math.max(-1, Math.min(1, left[i]));
+      const r = Math.max(-1, Math.min(1, right[i]));
+      view.setInt16(offset, l < 0 ? l * 32768 : l * 32767, true); offset += 2;
+      view.setInt16(offset, r < 0 ? r * 32768 : r * 32767, true); offset += 2;
+    }
+    return new Uint8Array(wav);
+  }
+
   window.MotionAudio = {
     setTime(time) {
       globalTime = Math.max(0, num(time, 0));
@@ -184,6 +246,7 @@
     pause() { syncAll(false); },
     stop() { globalTime = 0; syncAll(false); },
     getTrackCount() { return tracks.length; },
+    exportWav,
     dispose() {
       tracks.forEach(track => {
         track.audio.pause();

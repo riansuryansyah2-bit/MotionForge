@@ -10,11 +10,17 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import java.io.OutputStream
+import java.io.File
+import java.io.FileOutputStream
 
 class WebAppBridge(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
     private val videoEncoder = VideoEncoder(appContext)
+    private val audioMuxer = AudioMuxer(appContext)
+    private var pendingWav: File? = null
+    private var wavStream: FileOutputStream? = null
+    private var exportFileName = "MotionForge-export.mp4"
     @Volatile private var nativeEncoderError: String = ""
 
     private var pendingUri: android.net.Uri? = null
@@ -25,6 +31,7 @@ class WebAppBridge(context: Context) {
     fun startNativeVideoEncoder(width: Int, height: Int, fps: Int, bitrate: Int, fileName: String): String {
         return try {
             nativeEncoderError = ""
+            exportFileName = fileName
             videoEncoder.start(width, height, fps, bitrate, fileName)
         } catch (e: Exception) {
             nativeEncoderError = e.message ?: "Gagal memulai encoder Android."
@@ -74,8 +81,61 @@ class WebAppBridge(context: Context) {
     }
 
     @JavascriptInterface
+    fun beginNativeAudio(): Boolean {
+        return try {
+            cancelNativeAudio()
+            val file = File(appContext.cacheDir, "motionforge-audio-${System.nanoTime()}.wav")
+            pendingWav = file
+            wavStream = FileOutputStream(file)
+            true
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menyiapkan audio."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun writeNativeAudioChunk(base64Data: String): Boolean {
+        return try {
+            val stream = wavStream ?: return false
+            stream.write(Base64.decode(base64Data, Base64.DEFAULT))
+            true
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menulis audio."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun finishNativeVideoEncoderWithAudio(): Boolean {
+        return try {
+            wavStream?.flush(); wavStream?.close(); wavStream = null
+            val wav = pendingWav ?: throw IllegalStateException("Data audio tidak tersedia.")
+            val video = videoEncoder.finishToFile() ?: throw IllegalStateException("File video tidak tersedia.")
+            val ok = audioMuxer.mux(video, wav, exportFileName)
+            pendingWav = null
+            if (!ok) throw IllegalStateException("MP4 audio gagal disimpan.")
+            true
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menggabungkan audio dan video."
+            videoEncoder.cancel()
+            cancelNativeAudio()
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun cancelNativeAudio() {
+        try { wavStream?.close() } catch (_: Exception) {}
+        wavStream = null
+        try { pendingWav?.delete() } catch (_: Exception) {}
+        pendingWav = null
+    }
+
+    @JavascriptInterface
     fun cancelNativeVideoEncoder() {
         videoEncoder.cancel()
+        cancelNativeAudio()
     }
 
     @JavascriptInterface

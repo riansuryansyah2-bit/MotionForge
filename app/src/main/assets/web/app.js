@@ -427,10 +427,37 @@
       }
 
       if (exportCancelled) throw new Error("Render dibatalkan.");
-      $("exportStatus").textContent = "Menyelesaikan MP4...";
-      if (!AndroidBridge.finishNativeVideoEncoder()) {
-        nativeStarted = false;
-        throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyelesaikan MP4.");
+      const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
+      if (audioCount > 0) {
+        $("exportStatus").textContent = "Merender dan mencampur " + audioCount + " track audio...";
+        const wav = await MotionAudio.exportWav(exportDuration, 44100);
+        if (exportCancelled) throw new Error("Render dibatalkan.");
+        if (!wav || !AndroidBridge.beginNativeAudio()) {
+          throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan audio untuk MP4.");
+        }
+        const audioChunkSize = 48 * 1024;
+        for (let offset = 0; offset < wav.length; offset += audioChunkSize) {
+          if (exportCancelled) throw new Error("Render dibatalkan.");
+          const end = Math.min(offset + audioChunkSize, wav.length);
+          let binary = "";
+          for (let i = offset; i < end; i++) binary += String.fromCharCode(wav[i]);
+          if (!AndroidBridge.writeNativeAudioChunk(btoa(binary))) {
+            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
+          }
+          const progress = Math.round((offset + (end - offset)) / wav.length * 100);
+          $("exportStatus").textContent = "Menyiapkan audio AAC " + progress + "%";
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        if (!AndroidBridge.finishNativeVideoEncoderWithAudio()) {
+          nativeStarted = false;
+          throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menggabungkan audio dan video.");
+        }
+      } else {
+        $("exportStatus").textContent = "Menyelesaikan MP4...";
+        if (!AndroidBridge.finishNativeVideoEncoder()) {
+          nativeStarted = false;
+          throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyelesaikan MP4.");
+        }
       }
       nativeStarted = false;
 
@@ -447,6 +474,7 @@
       if (nativeStarted) {
         try { AndroidBridge.cancelNativeVideoEncoder(); } catch (_) {}
       }
+      try { if (window.AndroidBridge && AndroidBridge.cancelNativeAudio) AndroidBridge.cancelNativeAudio(); } catch (_) {}
       const message = error && error.message ? error.message : String(error);
       $("exportStatus").textContent = "Render gagal: " + message;
       logRender("ERROR: " + message);
