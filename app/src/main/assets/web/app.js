@@ -344,16 +344,69 @@
 
     let failure = null;
     let written = 0;
+    // Buffer a small number of encoded samples and cross the synchronous
+    // WebView bridge once per batch instead of once per frame. The cap keeps
+    // peak temporary memory bounded on lower-RAM Android devices.
+    const pendingChunks = [];
+    let pendingBytes = 0;
+    const batchBridgeAvailable = typeof AndroidBridge.writeWebCodecsBatch === "function";
+
+    function flushWebCodecsBatch() {
+      if (pendingChunks.length === 0) return true;
+      try {
+        if (!batchBridgeAvailable) {
+          for (const item of pendingChunks) {
+            if (!AndroidBridge.writeWebCodecsChunk(
+              toBase64(item.data), item.timestamp, item.keyFrame
+            )) throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menulis frame.");
+            written++;
+          }
+        } else {
+          // Record format: timestampUs:uint64 LE, keyFrame:uint8,
+          // payloadLength:uint32 LE, followed by Annex-B H.264 bytes.
+          const total = pendingChunks.reduce((sum, item) => sum + 13 + item.data.length, 0);
+          const packed = new Uint8Array(total);
+          const view = new DataView(packed.buffer);
+          let offset = 0;
+          for (const item of pendingChunks) {
+            const timestamp = Math.max(0, Math.round(item.timestamp));
+            view.setUint32(offset, timestamp >>> 0, true);
+            view.setUint32(offset + 4, Math.floor(timestamp / 4294967296), true);
+            packed[offset + 8] = item.keyFrame ? 1 : 0;
+            view.setUint32(offset + 9, item.data.length, true);
+            packed.set(item.data, offset + 13);
+            offset += 13 + item.data.length;
+          }
+          const count = AndroidBridge.writeWebCodecsBatch(toBase64(packed));
+          if (count !== pendingChunks.length) {
+            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menulis batch frame H.264.");
+          }
+          written += count;
+        }
+        pendingChunks.length = 0;
+        pendingBytes = 0;
+        return true;
+      } catch (error) {
+        failure = error;
+        return false;
+      }
+    }
+
     const encoder = new VideoEncoder({
       output: chunk => {
         if (failure) return;
         try {
           const data = new Uint8Array(chunk.byteLength);
           chunk.copyTo(data);
-          if (!AndroidBridge.writeWebCodecsChunk(toBase64(data), chunk.timestamp, chunk.type === "key")) {
-            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menulis frame.");
+          pendingChunks.push({
+            data,
+            timestamp: chunk.timestamp,
+            keyFrame: chunk.type === "key"
+          });
+          pendingBytes += data.length + 13;
+          if (pendingChunks.length >= 12 || pendingBytes >= 512 * 1024) {
+            flushWebCodecsBatch();
           }
-          written++;
         } catch (error) { failure = error; }
       },
       error: error => { failure = error; }
@@ -398,6 +451,8 @@
         }
       }
       await limit(encoder.flush(), 30000);
+      if (failure) throw failure;
+      if (!flushWebCodecsBatch()) throw failure || new Error("Gagal mengirim batch frame.");
       if (failure) throw failure;
       if (written !== frameCount) throw new Error("Jumlah frame tidak lengkap.");
       return true;

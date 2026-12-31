@@ -14,6 +14,7 @@ import android.util.Base64
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -124,8 +125,44 @@ class VideoEncoder(private val context: Context) {
     @Synchronized
     fun writeEncoded(encoded: String, timeUs: Long, keyFrame: Boolean): Boolean {
         if (!externalMode) return false
+        return writeEncodedBytes(Base64.decode(encoded, Base64.DEFAULT), timeUs, keyFrame)
+    }
+
+    /**
+     * Receives multiple timestamped WebCodecs samples in one bridge call.
+     * Record layout is timestampUs:uint64 LE, keyFrame:uint8,
+     * payloadLength:uint32 LE, then payload bytes.
+     * Returns the number of complete samples written, or -1 on malformed data.
+     */
+    @Synchronized
+    fun writeEncodedBatch(encoded: String): Int {
+        if (!externalMode) return -1
+        return try {
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var written = 0
+            while (input.hasRemaining()) {
+                if (input.remaining() < 13) return -1
+                val timestampUs = input.long
+                val keyFrame = input.get().toInt() != 0
+                val length = input.int
+                if (timestampUs < 0 || length <= 0 || length > input.remaining()) return -1
+                val sample = ByteArray(length)
+                input.get(sample)
+                if (!writeEncodedBytes(sample, timestampUs, keyFrame)) return -1
+                written++
+            }
+            written
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    /** Writes one Annex-B access unit into the MP4 muxer. Caller holds this monitor. */
+    private fun writeEncodedBytes(data: ByteArray, timeUs: Long, keyFrame: Boolean): Boolean {
+        if (!externalMode) return false
         val m = muxer ?: return false
-        val units = splitNalUnits(Base64.decode(encoded, Base64.DEFAULT))
+        val units = splitNalUnits(data)
         if (!muxerStarted) {
             val sps = units.firstOrNull { nalType(it) == 7 } ?: return false
             val pps = units.firstOrNull { nalType(it) == 8 } ?: return false

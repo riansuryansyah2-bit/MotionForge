@@ -54,6 +54,18 @@ class WebAppBridge(context: Context) {
     }
 
     @JavascriptInterface
+    fun writeWebCodecsBatch(base64Data: String): Int {
+        return try {
+            val count = videoEncoder.writeEncodedBatch(base64Data)
+            if (count < 0) nativeEncoderError = "Data batch H.264 tidak valid atau gagal ditulis."
+            count
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal menulis batch frame H.264."
+            -1
+        }
+    }
+
+    @JavascriptInterface
     fun writeWebCodecsChunk(base64Data: String, timestampUs: Long, keyFrame: Boolean): Boolean {
         return try {
             val ok = videoEncoder.writeEncoded(base64Data, timestampUs, keyFrame)
