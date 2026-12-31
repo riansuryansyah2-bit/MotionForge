@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MotionForge Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>MotionForge</h1>
+      <small>Motion Graphics Studio</small>
+    </div>
+    <span class="version">BETA 1.2</span>
+  </header>
+
+  <section class="panel preview-panel">
+    <div class="section-heading">
+      <h2>Preview Monitor</h2>
+      <span id="previewStatus">READY</span>
+    </div>
+    <div class="preview-wrap">
+      <canvas id="previewCanvas"></canvas>
+    </div>
+    <div class="time-readout">
+      <span id="currentTime">00:00.00</span>
+      <span id="totalTime">00:10.00</span>
+    </div>
+    <input id="timeline" type="range" min="0" max="10" value="0" step="0.01">
+    <div class="transport">
+      <button id="playButton">PLAY</button>
+      <button id="pauseButton" class="secondary">PAUSE</button>
+      <button id="stopButton" class="secondary">STOP</button>
+      <button id="resetButton" class="secondary">RESET</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Project Settings</h2>
+    <div class="settings-grid">
+      <label>Duration (seconds)
+        <input id="duration" type="number" min="1" max="120" value="10">
+        <small>Maksimal 120 detik</small>
+      </label>
+      <label>Frame Rate
+        <select id="fps">
+          <option value="24">24 FPS</option>
+          <option value="30" selected>30 FPS</option>
+          <option value="48">48 FPS</option>
+          <option value="60">60 FPS</option>
+        </select>
+        <small>Maksimal 60 FPS</small>
+      </label>
+      <label>Aspect Ratio
+        <select id="ratio">
+          <option value="16:9">16:9 Landscape</option>
+          <option value="9:16">9:16 Portrait</option>
+          <option value="1:1">1:1 Square</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+
+  <section class="panel render-config-panel">
+    <h2>PRESET RESOLUSI & EXPORT</h2>
+    <input type="hidden" id="resolution" value="1920x1080">
+    <div class="preset-grid">
+      <button class="preset-btn" data-size="1280x720">HD 720p <small>1280×720 · 8 Mbps</small></button>
+      <button class="preset-btn active" data-size="1920x1080">FHD 1080p <small>1920×1080 · 16 Mbps</small></button>
+      <button class="preset-btn" data-size="2560x1440">2K QHD <small>2560×1440 · 25 Mbps</small></button>
+      <button class="preset-btn" data-size="3840x2160">4K UHD <small>3840×2160 · berat di HP</small></button>
+    </div>
+    <div class="settings-grid">
+      <label>Bitrate target<select id="bitrate"><option value="8">8 Mbps</option><option value="16" selected>16 Mbps</option><option value="25">25 Mbps</option><option value="45">45 Mbps</option><option value="80">80 Mbps</option></select></label>
+      <label>Format video<select id="exportFormat"><option value="mp4" selected>MP4 · Android AVC</option><option value="webm">WebM (belum didukung)</option></select></label>
+    </div>
+    <p class="hint">Ekspor memakai encoder AVC Android dengan timestamp frame dari timeline. Waktu proses render dapat lebih lama daripada durasi video.</p>
+    <div class="render-engine"><h2>ENGINE RENDER</h2>
+      <div class="render-progress"><div id="exportProgressBar"></div></div>
+      <div id="exportStatus" class="render-info">Siap menyiapkan render.</div>
+      <button id="exportButton" class="export-button">MULAI RENDER VIDEO</button>
+      <button id="cancelExportButton" class="secondary" disabled>BATALKAN RENDER</button>
+      <a id="downloadVideo" hidden>DOWNLOAD VIDEO</a>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Animation Scene</h2>
+    <label>Template
+      <select id="template">
+        <option value="particles">Particle Motion</option>
+        <option value="text">Kinetic Typography</option>
+        <option value="orbit">Orbit Motion</option>
+      </select>
+    </label>
+    <label>Judul animasi
+      <input id="sceneTitle" type="text" maxlength="60" value="MOTION FORGE">
+    </label>
+    <div class="action-row">
+      <button id="applyButton" class="secondary">APPLY TEMPLATE</button>
+      <button id="previewRenderButton">RENDER PREVIEW</button>
+    </div>
+    <p class="hint">Render Preview menjalankan semua frame secara berurutan pada resolusi monitor. Ini pemeriksaan gerakan, bukan file MP4 final.</p>
+    <div id="renderInfo" class="render-info">Belum ada preview render.</div>
+  </section>
+
+  <section class="panel" id="audioPanel">
+    <h2>Audio Timeline</h2>
+    <p class="hint">Impor beberapa file audio untuk preview musik, voice-over, efek suara, dan ambience. Atur posisi, potongan, volume, fade, dan loop tiap track.</p>
+    <div class="audio-import-row">
+      <label class="audio-picker-label">
+        <span>+ IMPORT AUDIO</span>
+        <input id="audioFiles" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" multiple>
+      </label>
+      <span id="audioCount" class="audio-count">0 track</span>
+    </div>
+    <div id="audioTracks" class="audio-tracks">
+      <div class="empty-audio">Belum ada audio. Pilih file untuk menambahkan track.</div>
+    </div>
+    <div id="audioStatus" class="render-info">Audio siap ditambahkan. Audio ikut diekspor ke MP4.</div>
+  </section>
+
+  <section class="panel editor-panel">
+    <h2>JavaScript Code Editor</h2>
+    <p class="hint">Format kode: function draw(ctx, time, width, height). Waktu memakai satuan detik. Kode dijalankan lokal di WebView aplikasi.</p>
+    <textarea id="codeEditor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+    <div class="action-row">
+      <button id="runCodeButton">RUN CODE</button>
+      <button id="resetCodeButton" class="secondary">LOAD EXAMPLE</button>
+    </div>
+    <div class="action-row">
+      <button id="clearCodeButton" class="secondary" type="button">CLEAR</button>
+      <button id="undoClearCodeButton" class="secondary" type="button" disabled>UNDO CLEAR</button>
+      <button id="pasteCodeButton" class="secondary" type="button">PASTE</button>
+    </div>
+    <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
+    <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
+  </section>
+
+  <section class="panel"><h2>RENDER LOGS</h2><pre id="renderLogs" class="render-logs">[READY] MotionForge siap.</pre></section>
+  <footer>MotionForge Studio · Android</footer>
+</div>
+<script src="engine/canvas-engine.js"></script>
+<script src="engine/audio-engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

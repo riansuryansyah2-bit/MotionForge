@@ -1,0 +1,19 @@
+# MotionForge — integrasi custom draw() dan ekspor MP4
+
+## Editor dan preview
+- Code Editor menerima `function draw(ctx, time, width, height)`.
+- Tombol RUN CODE mengompilasi dan menjalankan kode di WebView.
+- Preview monitor, playback, timeline, dan Render Preview memakai fungsi `draw()`.
+- Render Preview memeriksa frame secara berurutan pada canvas preview; hasilnya bukan file MP4.
+- Status WebGL2 dan OffscreenCanvas ditampilkan sebagai pemeriksaan awal.
+
+## Ekspor
+- Ekspor final MP4 menggunakan encoder AVC Android.
+- Jika WebCodecs tersedia dan konfigurasi H.264 diterima, aplikasi mencoba jalur cepat; jika gagal, aplikasi membatalkan jalur itu lalu memakai encoder native RGBA ke YUV420.
+- Resolusi target mengikuti preset dan rasio aspek proyek; dukungan resolusi/FPS tetap bergantung pada codec perangkat.
+- Audio dicampur sebagai WAV PCM stereo, dikodekan AAC, lalu digabung dengan video ke MP4. Tanpa track audio, aplikasi menyimpan video saja.
+
+## Batasan dan verifikasi
+- Dukungan WebCodecs, codec AVC/AAC, resolusi maksimum, dan perilaku MediaMuxer bergantung pada Android System WebView serta perangkat.
+- Kode JavaScript dari editor berjalan di WebView aplikasi. Jalankan hanya kode yang dipercaya.
+- APK dan ekspor nyata tetap perlu diuji melalui GitHub Actions dan perangkat Android.

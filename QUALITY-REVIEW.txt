@@ -1,0 +1,19 @@
+MotionForge — Quality Review / Patch
+
+Perubahan:
+1. AudioMuxer sekarang memvalidasi input video dan WAV sebelum muxing.
+2. File sumber video/WAV tidak dihapus ketika proses mux/publikasi gagal; file dibersihkan setelah publikasi berhasil atau ketika alur pembatalan dipanggil.
+3. Pembacaan WAV mendeteksi file terpotong, bukan mengirim blok data kosong berulang.
+4. Muxing audio/video memilih sampel berdasarkan timestamp terawal, memeriksa keberadaan kedua track, dan menyesuaikan buffer sampel dengan ukuran yang dilaporkan codec (Android 9/API 28+); baseline buffer diperbesar untuk perangkat lama.
+5. WebAppBridge menyimpan referensi file video sementara selama finalisasi audio agar pembatalan dapat membersihkannya.
+6. Jalur JavaScript tidak lagi menandai native encoder sebagai berhenti ketika finalisasi audio gagal; blok catch tetap dapat membatalkan encoder dan membersihkan file sementara.
+7. Teks informasi resolusi diperbarui agar sesuai dengan fungsi ekspor saat ini.
+8. Menambahkan .gitignore untuk keluaran build dan file lokal; memperbarui catatan integrasi.
+
+Pemeriksaan yang dilakukan:
+- Seluruh file JavaScript di app/src/main/assets/web lolos `node --check`.
+- Struktur dan alur kode Kotlin diperiksa secara statis.
+
+Belum diverifikasi:
+- APK belum berhasil dibangun di lingkungan ini karena Android SDK/Gradle build environment tidak tersedia.
+- Ekspor MP4 dengan codec perangkat nyata belum dijalankan. Jalankan workflow GitHub Actions dan uji ekspor pada perangkat Android sebelum mengganti APK yang dipakai.

@@ -1,0 +1,32 @@
+MotionForge — Audio MP4 integration
+
+Included:
+- Android WebView multi-file audio picker (ACTION_OPEN_DOCUMENT).
+- Existing audio tracks retain Music/Voice/SFX/Ambience, timeline start, trim in/out,
+  volume 0–200%, fade in/out, loop and mute controls.
+- Offline stereo mix rendering from the selected audio files, synchronized to the
+  project duration (up to the existing 120-second project limit).
+- PCM WAV is streamed in chunks to the Android app cache, encoded to AAC, then muxed
+  with the AVC video into one MP4 in Download/MotionForge.
+- Export with no audio tracks keeps the existing video-only MP4 path.
+
+Important verification note:
+- JavaScript syntax was checked with Node.js.
+- This environment does not have the Android Gradle build tool or Android SDK build
+  setup, so an APK build and device-level codec/mux test could not be run here.
+- AAC encoder availability and device-specific MediaMuxer behavior must be confirmed
+  by the GitHub Actions build and a real export test on the phone.
+- Audio mix uses an OfflineAudioContext buffer; long projects with many tracks can
+  use substantial RAM. If Android WebView cannot decode a particular audio format,
+  convert that source to MP3, M4A/AAC or WAV before importing.
+
+Optimasi kecepatan ekspor:
+- app.js: Base64 dibuat per blok 32 KB (video dan audio); progres/log tiap 10 frame.
+- VideoEncoder.kt: konversi RGBA ke YUV dibagi ke beberapa inti CPU (maks. 6).
+- Sintaks app.js dicek dengan Node.js. Kotlin BELUM dikompilasi; kecepatan belum diukur.
+
+BETA 1.2:
+- Mode cepat WebCodecs (H.264) dengan cadangan otomatis ke cara lama.
+- Pilihan resolusi hanya di bagian Preset.
+- Tata letak tidak lagi tertimpa status bar.
+- Belum diuji di HP; Kotlin belum dikompilasi.
