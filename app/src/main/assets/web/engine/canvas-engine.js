@@ -3,7 +3,9 @@
 
   const previewCanvas = document.getElementById("previewCanvas");
   let canvas = previewCanvas;
-  let ctx = canvas.getContext("2d", { alpha: false });
+  let drawingCanvas = document.createElement("canvas");
+  let ctx = drawingCanvas.getContext("2d", { alpha: false });
+  let renderer = window.MotionRenderers.createRenderer(canvas, "2d");
 
   let width = 640;
   let height = 360;
@@ -56,19 +58,35 @@
       height = 360;
     }
 
-    canvas.width = width;
-    canvas.height = height;
+    resizeCanvases();
     invalidateCanvasCache();
     invalidateUserCache();
     renderAt(0);
   }
 
   function setOutputSize(w, h) {
-    width = Math.max(1, Math.floor(w)); height = Math.max(1, Math.floor(h));
-    canvas.width = width; canvas.height = height;
+    const outputWidth = Math.floor(Number(w));
+    const outputHeight = Math.floor(Number(h));
+    if (!Number.isFinite(outputWidth) || !Number.isFinite(outputHeight)) {
+      throw new Error("Ukuran output harus berupa angka finite.");
+    }
+    width = Math.max(1, outputWidth);
+    height = Math.max(1, outputHeight);
+    resizeCanvases();
     invalidateCanvasCache(); invalidateUserCache(); renderAt(0);
   }
   function getOutputSize() { return { width, height }; }
+
+  function resizeCanvases() {
+    canvas.width = width;
+    canvas.height = height;
+    drawingCanvas.width = width;
+    drawingCanvas.height = height;
+    if (canvas.width !== width || canvas.height !== height ||
+        drawingCanvas.width !== width || drawingCanvas.height !== height) {
+      throw new Error("Canvas tidak dapat mengalokasikan ukuran output " + width + "x" + height + ".");
+    }
+  }
 
   // Render ke canvas terpisah agar preview editor tidak ikut berubah ukuran
   // selama ekspor resolusi tinggi.
@@ -77,11 +95,18 @@
       throw new Error("Render target Canvas tidak valid.");
     }
     canvas = targetCanvas;
-    ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) throw new Error("Canvas 2D tidak tersedia pada render target.");
+    renderer.dispose();
+    renderer = window.MotionRenderers.createRenderer(canvas, renderer.getInfo().requestedMode);
+    resizeCanvases();
     invalidateCanvasCache();
     invalidateUserCache();
     return true;
+  }
+
+  function setRenderer(mode) {
+    const selected = renderer.select(mode);
+    renderAt(0);
+    return selected;
   }
 
   function setScene(name, text) {
@@ -217,21 +242,26 @@
       // draw() harus menggambar seluruh frame; clear agar frame sebelumnya tidak tertinggal.
       ctx.clearRect(0, 0, width, height);
       userDraw(ctx, t, width, height);
-      return;
-    }
-    if (scene === "text") drawText(t);
+    } else if (scene === "text") drawText(t);
     else if (scene === "orbit") drawOrbit(t);
     else drawParticles(t);
+    renderer.present(drawingCanvas, width, height);
   }
 
   function getCapabilities() {
-    let webgl2 = false;
-    let offscreen = typeof OffscreenCanvas !== "undefined";
-    try {
-      const test = document.createElement("canvas");
-      webgl2 = !!test.getContext("webgl2");
-    } catch (_) {}
-    return { webgl2, offscreenCanvas: offscreen };
+    const caps = window.MotionRenderers.getCapabilities();
+    return {
+      webgl2: caps.webgl2.supported,
+      webgl1: caps.webgl1.supported,
+      rendererCapabilities: caps,
+      offscreenCanvas: typeof OffscreenCanvas !== "undefined",
+      activeRenderer: renderer.getInfo()
+    };
+  }
+
+  function setEffects(effects) {
+    renderer.setEffects(effects);
+    renderAt(0);
   }
 
   window.MotionEngine = {
@@ -240,6 +270,8 @@
     setOutputSize,
     getOutputSize,
     setRenderTarget,
+    setRenderer,
+    setEffects,
     setScene,
     compileUserCode,
     getCanvas: function () { return canvas; },

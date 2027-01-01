@@ -137,12 +137,13 @@
       <button id="pasteCodeButton" class="secondary" type="button">PASTE</button>
     </div>
     <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
-    <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
+    <p class="hint">Canvas 2D tetap menjadi default. Uji mode renderer melalui MotionEngine.setRenderer(...) atau buka renderer-benchmark.html pada perangkat target.</p>
   </section>
 
   <section class="panel"><h2>RENDER LOGS</h2><pre id="renderLogs" class="render-logs">[READY] MotionForge siap.</pre></section>
   <footer>MotionForge Studio · Android</footer>
 </div>
+<script src="engine/renderer-factory.js"></script>
 <script src="engine/canvas-engine.js"></script>
 <script src="engine/audio-engine.js"></script>
 <script src="engine/binary-transport.js"></script>
