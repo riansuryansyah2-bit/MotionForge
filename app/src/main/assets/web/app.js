@@ -365,22 +365,42 @@
 
     const pixels = w * h;
     const memoryGiB = Number(navigator.deviceMemory) || 4;
+    // Do not raise the existing 1080p queue caps without device memory measurements.
     const maxQueue = pixels >= 8000000 ? (memoryGiB >= 8 ? 4 : 2) :
       pixels >= 3500000 ? (memoryGiB >= 8 ? 8 : 5) :
       pixels >= 2000000 ? (memoryGiB >= 8 ? 12 : 10) :
       (memoryGiB >= 8 ? 16 : 12);
 
     const metrics = {
-      drawMs: 0, frameMs: 0, encodeCallMs: 0, queueWaitMs: 0,
+      drawMs: 0, frameMs: 0, encodeCallMs: 0, encoderQueueWaitMs: 0,
       outputCopyMs: 0, packMs: 0, base64Ms: 0, bridgeMs: 0,
-      binaryTransferMs: 0, flushMs: 0, outputBytes: 0, bridgeBytes: 0,
-      outputChunks: 0, bridgeCalls: 0, binaryPackets: 0, maxObservedQueue: 0
+      ackWaitMs: 0, flushMs: 0, outputBytes: 0, bridgeBytes: 0,
+      outputChunks: 0, bridgeCalls: 0, binaryPackets: 0, maxOutstandingPackets: 0,
+      maxOutstandingBytes: 0, maxObservedQueue: 0
     };
     let failure = null;
     let written = 0;
     let pendingChunks = [];
     let pendingBytes = 0;
+    const binaryPending = new Set();
+    let binaryPendingBytes = 0;
+    const maxOutstandingPackets = binaryTransport.maxOutstandingPackets || 2;
+    const maxBinaryBytes = binaryTransport.maxOutstandingBytes || 2 * 1024 * 1024;
     const batchBridgeAvailable = typeof AndroidBridge.writeWebCodecsBatch === "function";
+
+    async function waitForBinaryCapacity(packetBytes) {
+      if (packetBytes > maxBinaryBytes) {
+        throw new Error("Paket binary melebihi batas byte outstanding.");
+      }
+      while (binaryPending.size >= maxOutstandingPackets ||
+          binaryPendingBytes + packetBytes > maxBinaryBytes) {
+        if (binaryPending.size === 0) {
+          throw new Error("Batas byte paket binary outstanding tercapai.");
+        }
+        await Promise.race(binaryPending);
+        if (failure) throw failure;
+      }
+    }
 
     async function flushWebCodecsBatch(force) {
       if (pendingChunks.length === 0) return true;
@@ -409,12 +429,32 @@
         metrics.packMs += performance.now() - packStarted;
 
         if (useBinaryTransport) {
+          const packetBytes = packed.byteLength;
+          await waitForBinaryCapacity(packetBytes);
           const transferStarted = performance.now();
-          const count = await binaryTransport.sendBatch(packed, batch.length);
-          metrics.binaryTransferMs += performance.now() - transferStarted;
+          const transfer = binaryTransport.sendBatch(packed, batch.length);
+          binaryPendingBytes += packetBytes;
+          const pending = transfer.then(count => {
+            const elapsed = performance.now() - transferStarted;
+            metrics.ackWaitMs += elapsed;
+            written += count;
+          }, error => {
+            failure = error;
+            throw error;
+          }).finally(() => {
+            binaryPending.delete(pending);
+            binaryPendingBytes -= packetBytes;
+          });
+          binaryPending.add(pending);
+          pending.catch(() => {});
           metrics.binaryPackets++;
+          metrics.maxOutstandingPackets = Math.max(
+            metrics.maxOutstandingPackets, binaryPending.size
+          );
+          metrics.maxOutstandingBytes = Math.max(
+            metrics.maxOutstandingBytes, binaryPendingBytes
+          );
           metrics.bridgeBytes += batchBytes;
-          written += count;
         } else if (!batchBridgeAvailable) {
           for (const item of batch) {
             const base64Started = performance.now();
@@ -525,11 +565,11 @@
             encoder.addEventListener("dequeue", done, { once: true });
           });
         }
-        metrics.queueWaitMs += performance.now() - waitStarted;
+        metrics.encoderQueueWaitMs += performance.now() - waitStarted;
         if (failure) throw failure;
 
-        // A single unacknowledged batch is the backpressure limit. We pause
-        // feeding frames until Android confirms the batch has been written.
+        // Bound both outstanding packets and their combined bytes; ACKs are
+        // tracked independently while the encoder continues producing output.
         if (pendingChunks.length >= 12 || pendingBytes >= 512 * 1024) {
           if (!await flushWebCodecsBatch(true)) throw failure || new Error("Transfer H.264 gagal.");
         }
@@ -551,19 +591,23 @@
         if (!await flushWebCodecsBatch(true)) throw failure || new Error("Gagal mengirim batch frame.");
         if (failure) throw failure;
       }
+      await Promise.all(binaryPending);
+      if (failure) throw failure;
       if (written !== frameCount) throw new Error("Jumlah frame tidak lengkap (" + written + "/" + frameCount + ").");
 
       const seconds = (performance.now() - pipelineStarted) / 1000;
       const avg = value => (value / frameCount).toFixed(1);
       logRender("Diagnostik/frame: gambar " + avg(metrics.drawMs) + " ms · VideoFrame " +
         avg(metrics.frameMs) + " ms · encode() " + avg(metrics.encodeCallMs) +
-        " ms · tunggu antrean " + avg(metrics.queueWaitMs) + " ms.");
+        " ms · antrean encoder " + avg(metrics.encoderQueueWaitMs) + " ms.");
       logRender("Transfer H.264: salin output " + (metrics.outputCopyMs / 1000).toFixed(2) +
         " dtk · pack " + (metrics.packMs / 1000).toFixed(2) + " dtk · Base64 " +
         (metrics.base64Ms / 1000).toFixed(2) + " dtk · AndroidBridge " +
         (metrics.bridgeMs / 1000).toFixed(2) + " dtk / " + metrics.bridgeCalls +
-        " panggilan · binary ACK " + (metrics.binaryTransferMs / 1000).toFixed(2) +
+        " panggilan · tunggu ACK " + (metrics.ackWaitMs / 1000).toFixed(2) +
         " dtk / " + metrics.binaryPackets + " paket · " +
+        "puncak outstanding " + metrics.maxOutstandingPackets + " paket / " +
+        (metrics.maxOutstandingBytes / (1024 * 1024)).toFixed(2) + " MiB · " +
         (metrics.bridgeBytes / (1024 * 1024)).toFixed(2) + " MiB.");
       logRender("Encoder: flush " + (metrics.flushMs / 1000).toFixed(2) + " dtk · output " +
         metrics.outputChunks + " chunk / " + (metrics.outputBytes / (1024 * 1024)).toFixed(2) +
@@ -622,6 +666,7 @@
     const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
     const filename = "MotionForge-" + Date.now() + ".mp4";
     let nativeStarted = false;
+    let mp4FinalizeMs = 0;
 
     exportCancelled = false;
     $("exportButton").disabled = true;
@@ -739,7 +784,8 @@
         if (!AndroidBridge.finishNativeVideoEncoderWithAudio()) {
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menggabungkan audio dan video.");
         }
-        logRender("AAC + mux MP4: " + ((performance.now() - audioMuxStarted) / 1000).toFixed(2) + " dtk.");
+        mp4FinalizeMs = performance.now() - audioMuxStarted;
+        logRender("Metrik finalisasi MP4 + AAC: " + (mp4FinalizeMs / 1000).toFixed(2) + " dtk.");
       } else {
         $("exportStatus").textContent = "Menyelesaikan MP4...";
         const finalizeStarted = performance.now();
@@ -747,7 +793,8 @@
           nativeStarted = false;
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyelesaikan MP4.");
         }
-        logRender("Finalisasi MP4 native: " + ((performance.now() - finalizeStarted) / 1000).toFixed(2) + " dtk.");
+        mp4FinalizeMs = performance.now() - finalizeStarted;
+        logRender("Metrik finalisasi MP4 native: " + (mp4FinalizeMs / 1000).toFixed(2) + " dtk.");
       }
       nativeStarted = false;
 

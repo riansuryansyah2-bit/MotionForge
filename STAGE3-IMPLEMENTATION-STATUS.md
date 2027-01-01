@@ -21,7 +21,7 @@ The provided Stage 2 APK remains unchanged. Its SHA-256 is `6de1c8a54a0a965733e7
 - Added feature-gated `WebMessagePortCompat` setup after the local WebView page loads.
 - Added transferable ArrayBuffer packets for encoded H.264. The packet has a sequence number and sample count followed by timestamp, key-frame flag, payload length, and Annex-B sample bytes.
 - Moved WebMessagePort callbacks and MP4 chunk writes to a dedicated `HandlerThread`.
-- Added ACK-gated single-packet backpressure, sequence validation, immediate duplicate ACK handling, sample-count validation, malformed-packet rejection, and total-frame validation before finalization.
+- Added ACK-gated backpressure for at most two outstanding packets and 2 MiB combined, sequence validation, immediate duplicate ACK handling, sample-count validation, malformed-packet rejection, and total-frame validation before finalization.
 - Finalization now marks the binary session inactive under the same state lock used by packet writes, preventing a late port callback from starting a write while the muxer closes.
 - Retained Base64 WebCodecs batch/chunk bridges and the legacy Android RGBA/YUV encoder path as fallbacks.
 - Kept Stage 2 codec profile ordering, encoder bitrate, frame rate, resolution controls, audio path, muxer behavior, CSS, and editor controls unchanged. The original APK web renderer was restored before adding Stage 3 transport code.
@@ -30,7 +30,7 @@ The provided Stage 2 APK remains unchanged. Its SHA-256 is `6de1c8a54a0a965733e7
 ## Validation actually completed
 
 - **PASS:** all JavaScript assets pass `node --check`.
-- **PASS:** `tools/test_binary_transport.cjs` simulates the READY handshake, transferable ArrayBuffer usage, packet header, timestamp, key-frame flag, payload, ACK sample count, ordered sequence numbers, and the one-outstanding-packet backpressure limit.
+- **PASS:** `tools/test_binary_transport.cjs` simulates the READY handshake, transferable ArrayBuffer usage, packet header, timestamp, key-frame flag, payload, ACK sample count, sequence ordering, out-of-order and duplicate ACKs, timeout, and packet/byte backpressure.
 - **PASS:** static project checks confirm the application ID and SDK levels are retained, AndroidX/Jetifier are enabled, and both Base64 and legacy native-frame fallbacks remain present.
 - **PASS:** archive inventory check confirms all 46 original ZIP files remain in the prepared project; all 10 zero-byte source placeholders were preserved.
 - **PASS:** the GitHub Actions workflow parses as YAML. (The GitHub Actions expression/runtime has not been executed.)
