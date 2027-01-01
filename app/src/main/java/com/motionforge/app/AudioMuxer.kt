@@ -37,14 +37,14 @@ class AudioMuxer(private val context: Context) {
             require(input.length() >= 44) { "File audio WAV tidak valid." }
             val header = ByteArray(44); input.readFully(header)
             fun u16(i: Int) = (header[i].toInt() and 255) or ((header[i + 1].toInt() and 255) shl 8)
-            fun u32(i: Int) = (u16(i).toLong() or (u16(i + 2).toLong() shl 16)).toInt()
+            fun u32(i: Int) = u16(i).toLong() or (u16(i + 2).toLong() shl 16)
             require(String(header, 0, 4) == "RIFF" && String(header, 8, 4) == "WAVE" && u16(22) == 2 && u16(34) == 16) {
                 "Format audio harus WAV PCM stereo 16-bit."
             }
             val rate = u32(24)
-            require(rate in 8000..48000) { "Sample rate audio tidak didukung." }
-            val dataSize = (input.length() - 44).coerceAtMost(u32(40).toLong()).toInt()
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 2).apply {
+            require(rate in 8000L..48000L) { "Sample rate audio tidak didukung." }
+            val dataSize = (input.length() - 44).coerceAtMost(u32(40))
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate.toInt(), 2).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, 2)
                 setInteger(MediaFormat.KEY_BIT_RATE, 192000)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -68,15 +68,15 @@ class AudioMuxer(private val context: Context) {
                         val index = codec.dequeueInputBuffer(10000)
                         if (index >= 0) {
                             val buffer = codec.getInputBuffer(index)!!; buffer.clear()
-                            val count = if (remaining > 0) {
-                                val wanted = minOf(buffer.remaining(), chunk.size, remaining)
+                            val count = if (remaining > 0L) {
+                                val wanted = minOf(buffer.remaining().toLong(), chunk.size.toLong(), remaining).toInt()
                                 val read = input.read(chunk, 0, wanted)
                                 if (read <= 0) throw java.io.EOFException("Data WAV terpotong sebelum selesai dibaca.")
                                 buffer.put(chunk, 0, read)
                                 remaining -= read
                                 read
                             } else 0
-                            val eos = remaining <= 0
+                            val eos = remaining <= 0L
                             val pts = submittedBytes * 1_000_000L / (rate.toLong() * 4L)
                             codec.queueInputBuffer(index, 0, count, pts,
                                 if (eos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
@@ -143,7 +143,7 @@ class AudioMuxer(private val context: Context) {
             }
             mux.start()
             muxStarted = true
-            var capacity = 16 * 1024 * 1024
+            var capacity = 256 * 1024
             for (track in tracks) {
                 val format = track.extractor.getTrackFormat(track.sourceTrack)
                 if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {

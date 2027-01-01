@@ -30,6 +30,7 @@ class VideoEncoder(private val context: Context) {
     private var trackIndex = -1
     private var tempFile: File? = null
     private var frameBytes: ByteArray? = null
+    private var rgbaFrameSize = 0
     // Reuse both RGBA and YUV buffers between frames to reduce allocation and GC pressure.
     private var rgbaBuffer: ByteArray? = null
     private var yuvBuffer: ByteArray? = null
@@ -59,10 +60,12 @@ class VideoEncoder(private val context: Context) {
         require(w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0) {
             "Resolusi encoder harus genap dan minimal 2 piksel."
         }
+
         require(frameRate in 1..60) { "FPS harus antara 1 dan 60." }
         width = w
         height = h
         fps = frameRate
+        rgbaFrameSize = checkedFrameSize(w, h, 4)
         outputName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .ifBlank { "MotionForge-export.mp4" }
         val selected = findEncoder(w, h, frameRate)
@@ -75,7 +78,25 @@ class VideoEncoder(private val context: Context) {
         val heightAlignment = videoCaps.heightAlignment.coerceAtLeast(1)
         stride = ((w + widthAlignment - 1) / widthAlignment) * widthAlignment
         sliceHeight = ((h + heightAlignment - 1) / heightAlignment) * heightAlignment
-        yuvBuffer = ByteArray(stride * sliceHeight * 3 / 2)
+        val yuvSize = try {
+            val yuvSizeLong = Math.multiplyExact(
+                Math.multiplyExact(stride.toLong(), sliceHeight.toLong()),
+                3L
+            ) / 2L
+            require(yuvSizeLong <= Int.MAX_VALUE) {
+                "Resolusi frame terlalu besar untuk memori Android."
+            }
+            yuvSizeLong.toInt()
+        } catch (_: ArithmeticException) {
+            throw IllegalArgumentException("Resolusi frame terlalu besar untuk memori Android.")
+        }
+        val requiredHeap = rgbaFrameSize.toLong() + yuvSize
+        val runtime = Runtime.getRuntime()
+        val availableHeap = runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()
+        require(requiredHeap <= availableHeap) {
+            "Memori Android tidak cukup untuk buffer frame ${w}x${h}."
+        }
+        yuvBuffer = ByteArray(yuvSize)
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
@@ -111,6 +132,10 @@ class VideoEncoder(private val context: Context) {
     @Synchronized
     fun startExternal(w: Int, h: Int, frameRate: Int, fileName: String) {
         cancel()
+        require(w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0) {
+            "Resolusi encoder harus genap dan minimal 2 piksel."
+        }
+        require(frameRate in 1..60) { "FPS harus antara 1 dan 60." }
         width = w
         height = h
         fps = frameRate
@@ -300,11 +325,16 @@ class VideoEncoder(private val context: Context) {
         return null
     }
 
+    private fun checkedFrameSize(w: Int, h: Int, bytesPerPixel: Int): Int = try {
+        Math.multiplyExact(Math.multiplyExact(w, h), bytesPerPixel)
+    } catch (_: ArithmeticException) {
+        throw IllegalArgumentException("Resolusi frame terlalu besar untuk memori Android.")
+    }
+
     @Synchronized
     fun beginFrame(): Boolean {
         if (codec == null || finished) return false
-        val required = width * height * 4
-        if (rgbaBuffer == null || rgbaBuffer!!.size != required) rgbaBuffer = ByteArray(required)
+        if (rgbaBuffer == null || rgbaBuffer!!.size != rgbaFrameSize) rgbaBuffer = ByteArray(rgbaFrameSize)
         frameBytes = rgbaBuffer
         frameOffset = 0
         return true
@@ -315,7 +345,7 @@ class VideoEncoder(private val context: Context) {
         return try {
             val target = frameBytes ?: return false
             val bytes = Base64.decode(encoded, Base64.DEFAULT)
-            if (frameOffset + bytes.size > target.size) return false
+            if (bytes.size > target.size - frameOffset) return false
             System.arraycopy(bytes, 0, target, frameOffset, bytes.size)
             frameOffset += bytes.size
             true
@@ -564,6 +594,7 @@ class VideoEncoder(private val context: Context) {
         frameBytes = null
         rgbaBuffer = null
         yuvBuffer = null
+        rgbaFrameSize = 0
         frameOffset = 0
         tempFile?.delete()
         tempFile = null

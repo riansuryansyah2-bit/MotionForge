@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.StatFs
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -31,6 +32,48 @@ class WebAppBridge(context: Context) {
     private var wavStream: FileOutputStream? = null
     private var exportFileName = "MotionForge-export.mp4"
     @Volatile private var nativeEncoderError: String = ""
+
+    @JavascriptInterface
+    fun checkExportStorage(durationSeconds: Double, bitrate: Int, withAudio: Boolean): String {
+        return try {
+            require(durationSeconds.isFinite() && durationSeconds > 0.0) {
+                "Durasi ekspor harus lebih besar dari nol."
+            }
+            require(bitrate > 0) { "Bitrate ekspor tidak valid." }
+
+            val videoBytes = kotlin.math.ceil(durationSeconds * bitrate.toDouble() / 8.0)
+            val audioBytes = if (withAudio) kotlin.math.ceil(durationSeconds * 192_000.0 / 8.0) else 0.0
+            val outputBytesDouble = videoBytes + audioBytes
+            require(outputBytesDouble.isFinite() &&
+                outputBytesDouble <= Long.MAX_VALUE.toDouble() / 3.0
+            ) { "Perkiraan ukuran ekspor terlalu besar untuk diperiksa dengan aman." }
+
+            val outputBytes = outputBytesDouble.toLong()
+            val headroom = maxOf(16L * 1024 * 1024, outputBytes / 5)
+            val downloadRequired = Math.addExact(outputBytes, headroom)
+            val cacheRequired = Math.addExact(Math.multiplyExact(outputBytes, 3L), headroom)
+            val cacheAvailable = StatFs(appContext.cacheDir.absolutePath).availableBytes
+            val downloadsDirectory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsAvailable = StatFs(downloadsDirectory.absolutePath).availableBytes
+
+            if (cacheAvailable < cacheRequired || downloadsAvailable < downloadRequired) {
+                nativeEncoderError = "Penyimpanan tidak mencukupi. Perkiraan kebutuhan: " +
+                    "${formatStorageBytes(cacheRequired)} ruang kerja dan " +
+                    "${formatStorageBytes(downloadRequired)} di Downloads; tersedia " +
+                    "${formatStorageBytes(cacheAvailable)} dan ${formatStorageBytes(downloadsAvailable)}."
+                "ERROR:$nativeEncoderError"
+            } else {
+                nativeEncoderError = ""
+                "OK:${formatStorageBytes(outputBytes)}"
+            }
+        } catch (e: Exception) {
+            nativeEncoderError = e.message ?: "Gagal memeriksa kapasitas penyimpanan."
+            "ERROR:$nativeEncoderError"
+        }
+    }
+
+    private fun formatStorageBytes(bytes: Long): String =
+        String.format("%.1f MiB", bytes / (1024.0 * 1024.0))
 
     // WebMessagePort callbacks run on a dedicated handler thread so H.264 writes
     // and ACK generation never block the WebView UI thread.
@@ -171,6 +214,10 @@ class WebAppBridge(context: Context) {
             nativeEncoderError = ""
             exportFileName = fileName
             videoEncoder.start(width, height, fps, bitrate, fileName)
+        } catch (e: OutOfMemoryError) {
+            videoEncoder.cancel()
+            nativeEncoderError = "Memori perangkat tidak cukup untuk menyiapkan encoder video."
+            "ERROR:" + nativeEncoderError
         } catch (e: Exception) {
             nativeEncoderError = e.message ?: "Gagal memulai encoder Android."
             "ERROR:" + nativeEncoderError
@@ -225,6 +272,9 @@ class WebAppBridge(context: Context) {
     fun beginNativeFrame(): Boolean {
         return try { videoEncoder.beginFrame() } catch (e: Exception) {
             nativeEncoderError = e.message ?: "Gagal menyiapkan frame."
+            false
+        } catch (_: OutOfMemoryError) {
+            nativeEncoderError = "Memori perangkat tidak cukup untuk menyiapkan frame video."
             false
         }
     }
