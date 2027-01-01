@@ -14,6 +14,7 @@ import android.widget.FrameLayout
 class MainActivity : Activity() {
 
     private lateinit var webView: WebView
+    private lateinit var webAppBridge: WebAppBridge
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val audioPickerRequest = 7401
 
@@ -24,7 +25,13 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    super.onPageFinished(view, url)
+                    // The page's message listener is installed by app.js before this callback.
+                    webAppBridge.initializeBinaryTransport(view)
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(
                     view: WebView?,
@@ -48,7 +55,8 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            addJavascriptInterface(WebAppBridge(this@MainActivity), "AndroidBridge")
+            webAppBridge = WebAppBridge(this@MainActivity)
+            addJavascriptInterface(webAppBridge, "AndroidBridge")
             loadUrl("file:///android_asset/web/index.html")
         }
 
@@ -89,6 +97,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
+        if (::webAppBridge.isInitialized) webAppBridge.closeBinaryTransport()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }

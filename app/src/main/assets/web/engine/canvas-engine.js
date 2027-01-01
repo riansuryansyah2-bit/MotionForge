@@ -11,6 +11,34 @@
   let title = "MOTION FORGE";
   let userDraw = null;
   let userCode = "";
+  let cachedGradient = null;
+  let cachedGradientContext = null;
+  let cachedGradientWidth = 0;
+  let cachedGradientHeight = 0;
+
+  const PARTICLE_COUNT = 65;
+  const particleX = new Float32Array(PARTICLE_COUNT);
+  const particleY = new Float32Array(PARTICLE_COUNT);
+  const particleSpeed = new Float32Array(PARTICLE_COUNT);
+  const particleRadius = new Float32Array(PARTICLE_COUNT);
+  const particleGroup = new Uint8Array(PARTICLE_COUNT);
+  const particleAlpha = [0.25, 0.37, 0.49, 0.61, 0.73];
+  const particleStyles = particleAlpha.map(alpha => "rgba(174,155,255," + alpha + ")");
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const seed = i * 12.9898;
+    particleX[i] = Math.sin(seed) * 0.5 + 0.5;
+    particleY[i] = Math.cos(seed * 1.7) * 0.5 + 0.5;
+    particleSpeed[i] = 12 + (i % 7) * 5;
+    particleRadius[i] = 1.5 + (i % 4);
+    particleGroup[i] = i % particleAlpha.length;
+  }
+
+  function invalidateCanvasCache() {
+    cachedGradient = null;
+    cachedGradientContext = null;
+    cachedGradientWidth = 0;
+    cachedGradientHeight = 0;
+  }
 
   function invalidateUserCache() {
     if (userDraw) userDraw.cache = undefined;
@@ -30,13 +58,15 @@
 
     canvas.width = width;
     canvas.height = height;
+    invalidateCanvasCache();
     invalidateUserCache();
     renderAt(0);
   }
 
   function setOutputSize(w, h) {
     width = Math.max(1, Math.floor(w)); height = Math.max(1, Math.floor(h));
-    canvas.width = width; canvas.height = height; invalidateUserCache(); renderAt(0);
+    canvas.width = width; canvas.height = height;
+    invalidateCanvasCache(); invalidateUserCache(); renderAt(0);
   }
   function getOutputSize() { return { width, height }; }
 
@@ -49,6 +79,7 @@
     canvas = targetCanvas;
     ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("Canvas 2D tidak tersedia pada render target.");
+    invalidateCanvasCache();
     invalidateUserCache();
     return true;
   }
@@ -89,10 +120,16 @@
   }
 
   function background() {
-    const gradient = ctx.createLinearGradient(0, 0, width, height);
-    gradient.addColorStop(0, "#11152b");
-    gradient.addColorStop(1, "#28134b");
-    ctx.fillStyle = gradient;
+    if (!cachedGradient || cachedGradientContext !== ctx ||
+        cachedGradientWidth !== width || cachedGradientHeight !== height) {
+      cachedGradient = ctx.createLinearGradient(0, 0, width, height);
+      cachedGradient.addColorStop(0, "#11152b");
+      cachedGradient.addColorStop(1, "#28134b");
+      cachedGradientContext = ctx;
+      cachedGradientWidth = width;
+      cachedGradientHeight = height;
+    }
+    ctx.fillStyle = cachedGradient;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -116,16 +153,20 @@
 
   function drawParticles(t) {
     background();
-    for (let i = 0; i < 65; i++) {
-      const seed = i * 12.9898;
-      const xBase = (Math.sin(seed) * 0.5 + 0.5) * width;
-      const yBase = (Math.cos(seed * 1.7) * 0.5 + 0.5) * height;
-      const speed = 12 + (i % 7) * 5;
-      const x = (xBase + Math.sin(t * 0.7 + i) * 25 + width) % width;
-      const y = (yBase - t * speed + height * 3) % height;
+    // Kelompokkan lingkaran dengan alpha sama agar Canvas melakukan 5 fill,
+    // bukan 65 fill terpisah pada setiap frame.
+    for (let group = 0; group < particleAlpha.length; group++) {
       ctx.beginPath();
-      ctx.arc(x, y, 1.5 + (i % 4), 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(174,155,255," + (0.25 + (i % 5) * 0.12) + ")";
+      for (let i = group; i < PARTICLE_COUNT; i += particleAlpha.length) {
+        const xBase = particleX[i] * width;
+        const yBase = particleY[i] * height;
+        const x = (xBase + Math.sin(t * 0.7 + i) * 25 + width) % width;
+        const y = (yBase - t * particleSpeed[i] + height * 3) % height;
+        const radius = particleRadius[i];
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = particleStyles[group];
       ctx.fill();
     }
     drawTitle(t);
