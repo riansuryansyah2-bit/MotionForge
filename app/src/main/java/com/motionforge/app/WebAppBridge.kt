@@ -95,6 +95,7 @@ class WebAppBridge(context: Context) {
     fun isBinaryTransportAvailable(): Boolean = binaryTransportAvailable
 
     private fun handleBinaryPortMessage(port: WebMessagePortCompat, message: WebMessageCompat) {
+        val callbackStarted = System.nanoTime()
         try {
             if (message.type == WebMessageCompat.TYPE_STRING) {
                 when (message.data) {
@@ -121,7 +122,9 @@ class WebAppBridge(context: Context) {
                 return
             }
 
+            val lockWaitStarted = System.nanoTime()
             synchronized(binaryStateLock) {
+                val lockWaitNanos = System.nanoTime() - lockWaitStarted
                 if (!binaryExportActive) {
                     port.postMessage(WebMessageCompat("ERR|$sequence|Sesi ekspor binary tidak aktif"))
                     return
@@ -138,18 +141,29 @@ class WebAppBridge(context: Context) {
 
                 val payloadOffset = input.position()
                 val payloadLength = input.remaining()
-                val written = videoEncoder.writeEncodedBatch(packet, payloadOffset, payloadLength)
-                if (written != sampleCount) {
-                    nativeEncoderError = "Paket H.264 binary gagal ditulis ($written/$sampleCount sample)."
+                val writeMetrics = videoEncoder.writeEncodedBatchWithMetrics(
+                    packet,
+                    payloadOffset,
+                    payloadLength
+                )
+                if (writeMetrics.samplesWritten != sampleCount) {
+                    nativeEncoderError =
+                        "Paket H.264 binary gagal ditulis (${writeMetrics.samplesWritten}/$sampleCount sample)."
                     port.postMessage(WebMessageCompat("ERR|$sequence|${nativeEncoderError}"))
                     return
                 }
 
                 lastBinarySequence = sequence
-                lastBinaryAckCount = written
+                lastBinaryAckCount = writeMetrics.samplesWritten
                 expectedBinarySequence++
-                binarySamplesWritten += written
-                port.postMessage(WebMessageCompat("ACK|$sequence|$written"))
+                binarySamplesWritten += writeMetrics.samplesWritten
+                val callbackNanos = System.nanoTime() - callbackStarted
+                port.postMessage(
+                    WebMessageCompat(
+                        "ACK|$sequence|${writeMetrics.samplesWritten}|$lockWaitNanos|" +
+                            "${writeMetrics.validationNanos}|${writeMetrics.muxerWriteNanos}|$callbackNanos"
+                    )
+                )
             }
         } catch (t: Throwable) {
             nativeEncoderError = t.message ?: "Gagal memproses paket H.264 binary."

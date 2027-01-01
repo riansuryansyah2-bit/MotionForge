@@ -38,6 +38,14 @@
       if (count !== pending.expectedCount) {
         pending.reject(new Error("ACK jumlah sample tidak cocok untuk paket " + sequence + "."));
       } else {
+        if (pending.onAcknowledged) {
+          pending.onAcknowledged({
+            lockWaitMs: Number(parts[3]) / 1e6 || 0,
+            validationMs: Number(parts[4]) / 1e6 || 0,
+            muxerWriteMs: Number(parts[5]) / 1e6 || 0,
+            callbackMs: Number(parts[6]) / 1e6 || 0
+          });
+        }
         pending.resolve(count);
       }
     } else if (type === "ERR") {
@@ -84,7 +92,7 @@
       nextSequence = 0;
     },
 
-    async sendBatch(packet, expectedCount) {
+    async sendBatch(packet, expectedCount, onAcknowledged) {
       if (!ready || !port) throw new Error("Kanal ArrayBuffer belum siap.");
       const bytes = packet instanceof Uint8Array ? packet : new Uint8Array(packet);
       if (bytes.byteLength < 6 || expectedCount < 1 || expectedCount > 64) {
@@ -115,7 +123,8 @@
         reject: rejectAck,
         timer,
         expectedCount,
-        byteLength: bytes.byteLength
+        byteLength: bytes.byteLength,
+        onAcknowledged
       };
       pendingAcks.set(sequence, pending);
       outstandingBytes += bytes.byteLength;

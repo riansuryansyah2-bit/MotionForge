@@ -24,6 +24,31 @@ import java.util.concurrent.Executors
  * not by wall-clock render time.
  */
 class VideoEncoder(private val context: Context) {
+    data class BinaryBatchMetrics(
+        val samplesWritten: Int,
+        val validationNanos: Long,
+        val muxerWriteNanos: Long
+    )
+
+    private data class EncodedBatchSample(
+        val timestampUs: Long,
+        val keyFrame: Boolean,
+        val dataOffset: Int,
+        val dataLength: Int,
+        val nalScan: NalScan
+    )
+
+    private data class NalScan(
+        val hasVideoSlice: Boolean,
+        val hasSps: Boolean,
+        val hasPps: Boolean,
+        val sliceBytes: Int,
+        val spsOffset: Int,
+        val spsLength: Int,
+        val ppsOffset: Int,
+        val ppsLength: Int
+    )
+
     private var codec: MediaCodec? = null
     private var muxer: MediaMuxer? = null
     private var muxerStarted = false
@@ -162,21 +187,30 @@ class VideoEncoder(private val context: Context) {
      */
     @Synchronized
     fun writeEncodedBatch(data: ByteArray, offset: Int, length: Int): Int {
+        return writeEncodedBatchWithMetrics(data, offset, length).samplesWritten
+    }
+
+    @Synchronized
+    fun writeEncodedBatchWithMetrics(data: ByteArray, offset: Int, length: Int): BinaryBatchMetrics {
         if (!externalMode || offset < 0 || length <= 0 ||
             offset > data.size - length
-        ) return -1
+        ) return BinaryBatchMetrics(-1, 0, 0)
 
+        val validationStarted = System.nanoTime()
+        var validationNanos = 0L
         return try {
             val input = ByteBuffer.wrap(data, offset, length)
                 .slice()
                 .order(ByteOrder.LITTLE_ENDIAN)
 
-            val samples = ArrayList<Triple<Long, Boolean, ByteArray>>()
+            val samples = ArrayList<EncodedBatchSample>()
             var previousTimestamp = -1L
 
             // Validasi seluruh record terlebih dahulu.
             while (input.hasRemaining()) {
-                if (input.remaining() < 13) return -1
+                if (input.remaining() < 13) {
+                    return BinaryBatchMetrics(-1, System.nanoTime() - validationStarted, 0)
+                }
 
                 val timestampUs = input.long
                 val keyFlag = input.get().toInt() and 0xff
@@ -187,39 +221,197 @@ class VideoEncoder(private val context: Context) {
                     keyFlag !in 0..1 ||
                     sampleLength <= 0 ||
                     sampleLength > input.remaining()
-                ) return -1
-
-                val sample = ByteArray(sampleLength)
-                input.get(sample)
-
-                val units = splitNalUnits(sample)
-                if (units.isEmpty() ||
-                    units.none { nalType(it) in 1..5 }
-                ) return -1
-
-                if (!muxerStarted && samples.isEmpty()) {
-                    if (units.none { nalType(it) == 7 } ||
-                        units.none { nalType(it) == 8 }
-                    ) return -1
+                ) {
+                    return BinaryBatchMetrics(-1, System.nanoTime() - validationStarted, 0)
                 }
 
-                samples.add(Triple(timestampUs, keyFlag == 1, sample))
+                val sampleOffset = offset + input.position()
+                val scan = scanNalUnits(data, sampleOffset, sampleLength)
+                if (!scan.hasVideoSlice) {
+                    return BinaryBatchMetrics(-1, System.nanoTime() - validationStarted, 0)
+                }
+
+                if (!muxerStarted && samples.isEmpty()) {
+                    if (!scan.hasSps || !scan.hasPps) {
+                        return BinaryBatchMetrics(-1, System.nanoTime() - validationStarted, 0)
+                    }
+                }
+
+                samples.add(
+                    EncodedBatchSample(
+                        timestampUs,
+                        keyFlag == 1,
+                        sampleOffset,
+                        sampleLength,
+                        scan
+                    )
+                )
+                input.position(input.position() + sampleLength)
                 previousTimestamp = timestampUs
             }
 
-            if (samples.isEmpty()) return -1
+            if (samples.isEmpty()) {
+                return BinaryBatchMetrics(-1, System.nanoTime() - validationStarted, 0)
+            }
+            validationNanos = System.nanoTime() - validationStarted
 
             // Tulis hanya setelah seluruh record valid.
-            for ((timestamp, keyFrame, sample) in samples) {
-                if (!writeEncodedBytes(sample, timestamp, keyFrame)) {
-                    return -1
+            val writeStarted = System.nanoTime()
+            for (sample in samples) {
+                if (!writeEncodedBatchSample(data, sample)) {
+                    return BinaryBatchMetrics(
+                        -1,
+                        validationNanos,
+                        System.nanoTime() - writeStarted
+                    )
                 }
             }
 
-            samples.size
+            BinaryBatchMetrics(samples.size, validationNanos, System.nanoTime() - writeStarted)
         } catch (_: Throwable) {
-            -1
+            BinaryBatchMetrics(-1, validationNanos, 0)
         }
+    }
+
+    private fun scanNalUnits(data: ByteArray, offset: Int, length: Int): NalScan {
+        val end = offset + length
+        var currentHeader = -1
+        var position = offset
+        var hasVideoSlice = false
+        var hasSps = false
+        var hasPps = false
+        var sliceBytes = 0
+        var spsOffset = -1
+        var spsLength = 0
+        var ppsOffset = -1
+        var ppsLength = 0
+
+        fun recordNal(nalEnd: Int) {
+            if (currentHeader < 0 || nalEnd <= currentHeader) return
+            val nalLength = nalEnd - currentHeader
+            when (data[currentHeader].toInt() and 31) {
+                in 1..5 -> {
+                    hasVideoSlice = true
+                    sliceBytes += 4 + nalLength
+                }
+                7 -> if (!hasSps) {
+                    hasSps = true
+                    spsOffset = currentHeader
+                    spsLength = nalLength
+                }
+                8 -> if (!hasPps) {
+                    hasPps = true
+                    ppsOffset = currentHeader
+                    ppsLength = nalLength
+                }
+            }
+        }
+
+        while (position + 2 < end) {
+            if (data[position].toInt() == 0 &&
+                data[position + 1].toInt() == 0 &&
+                data[position + 2].toInt() == 1
+            ) {
+                val begin = if (position > offset && data[position - 1].toInt() == 0) {
+                    position - 1
+                } else {
+                    position
+                }
+                recordNal(begin)
+                currentHeader = position + 3
+                position += 3
+            } else {
+                position++
+            }
+        }
+        recordNal(end)
+
+        return NalScan(
+            hasVideoSlice,
+            hasSps,
+            hasPps,
+            sliceBytes,
+            spsOffset,
+            spsLength,
+            ppsOffset,
+            ppsLength
+        )
+    }
+
+    private fun normalizedNal(data: ByteArray, offset: Int, length: Int): ByteArray {
+        val normalized = ByteArray(length + 4)
+        normalized[3] = 1
+        System.arraycopy(data, offset, normalized, 4, length)
+        return normalized
+    }
+
+    private fun writeEncodedBatchSample(data: ByteArray, sample: EncodedBatchSample): Boolean {
+        val m = muxer ?: return false
+        if (!muxerStarted) {
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            format.setByteBuffer(
+                "csd-0",
+                ByteBuffer.wrap(normalizedNal(data, sample.nalScan.spsOffset, sample.nalScan.spsLength))
+            )
+            format.setByteBuffer(
+                "csd-1",
+                ByteBuffer.wrap(normalizedNal(data, sample.nalScan.ppsOffset, sample.nalScan.ppsLength))
+            )
+            trackIndex = m.addTrack(format)
+            m.start()
+            muxerStarted = true
+        }
+
+        val output = ByteBuffer.allocate(sample.nalScan.sliceBytes)
+        val end = sample.dataOffset + sample.dataLength
+        var currentHeader = -1
+        var position = sample.dataOffset
+        while (position + 2 < end) {
+            if (data[position].toInt() == 0 &&
+                data[position + 1].toInt() == 0 &&
+                data[position + 2].toInt() == 1
+            ) {
+                val begin = if (position > sample.dataOffset && data[position - 1].toInt() == 0) {
+                    position - 1
+                } else {
+                    position
+                }
+                if (currentHeader >= 0 && begin > currentHeader) {
+                    val nalType = data[currentHeader].toInt() and 31
+                    if (nalType in 1..5) {
+                        output.put(0)
+                        output.put(0)
+                        output.put(0)
+                        output.put(1)
+                        output.put(data, currentHeader, begin - currentHeader)
+                    }
+                }
+                currentHeader = position + 3
+                position += 3
+            } else {
+                position++
+            }
+        }
+        if (currentHeader >= 0 && end > currentHeader) {
+            val nalType = data[currentHeader].toInt() and 31
+            if (nalType in 1..5) {
+                output.put(0)
+                output.put(0)
+                output.put(0)
+                output.put(1)
+                output.put(data, currentHeader, end - currentHeader)
+            }
+        }
+        output.flip()
+        val info = MediaCodec.BufferInfo()
+        info.set(
+            0,
+            output.limit(),
+            sample.timestampUs,
+            if (sample.keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        )
+        m.writeSampleData(trackIndex, output, info)
+        return true
     }
 
     /** Writes one Annex-B access unit into the MP4 muxer. Caller holds this monitor. */

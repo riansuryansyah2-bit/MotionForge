@@ -70,8 +70,8 @@ function createRecordPacket(timestamp, keyFrame, payload) {
   return packet;
 }
 
-function acknowledge(sequence, count = 1) {
-  port.onmessage({ data: `ACK|${sequence}|${count}` });
+function acknowledge(sequence, count = 1, timings = [0, 0, 0, 0]) {
+  port.onmessage({ data: `ACK|${sequence}|${count}|${timings.join('|')}` });
 }
 
 (async () => {
@@ -79,7 +79,12 @@ function acknowledge(sequence, count = 1) {
   transport.reset();
   autoAck = false;
 
-  const firstPromise = transport.sendBatch(createRecordPacket(0, true, [0, 0, 0, 1, 0x65]), 1);
+  let observedNativeTimings = null;
+  const firstPromise = transport.sendBatch(
+    createRecordPacket(0, true, [0, 0, 0, 1, 0x65]),
+    1,
+    timings => { observedNativeTimings = timings; }
+  );
   const secondPromise = transport.sendBatch(createRecordPacket(16667, false, [0, 0, 0, 1, 0x41]), 1);
   await assert.rejects(
     transport.sendBatch(createRecordPacket(33333, false, [0, 0, 0, 1, 0x41]), 1),
@@ -96,8 +101,12 @@ function acknowledge(sequence, count = 1) {
   acknowledge(1);
   await Promise.resolve();
   assert.equal(firstResolved, false, 'duplicate ACK must not resolve another packet');
-  acknowledge(0);
+  acknowledge(0, 1, [1000000, 2000000, 3000000, 4000000]);
   assert.equal(await firstPromise, 1, 'first packet should resolve after its own ACK');
+  assert.equal(observedNativeTimings.lockWaitMs, 1);
+  assert.equal(observedNativeTimings.validationMs, 2);
+  assert.equal(observedNativeTimings.muxerWriteMs, 3);
+  assert.equal(observedNativeTimings.callbackMs, 4);
 
   const oversized = new Uint8Array(transport.maxOutstandingBytes + 1);
   await assert.rejects(transport.sendBatch(oversized, 1), /Batas paket binary outstanding/);

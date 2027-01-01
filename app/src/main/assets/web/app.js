@@ -374,7 +374,9 @@
     const metrics = {
       drawMs: 0, frameMs: 0, encodeCallMs: 0, encoderQueueWaitMs: 0,
       outputCopyMs: 0, packMs: 0, base64Ms: 0, bridgeMs: 0,
-      ackWaitMs: 0, flushMs: 0, outputBytes: 0, bridgeBytes: 0,
+      ackWaitMs: 0, nativeLockWaitMs: 0, nativeValidationMs: 0,
+      nativeMuxerWriteMs: 0, transportAckOverheadMs: 0,
+      flushMs: 0, outputBytes: 0, bridgeBytes: 0,
       outputChunks: 0, bridgeCalls: 0, binaryPackets: 0, maxOutstandingPackets: 0,
       maxOutstandingBytes: 0, maxObservedQueue: 0
     };
@@ -432,11 +434,20 @@
           const packetBytes = packed.byteLength;
           await waitForBinaryCapacity(packetBytes);
           const transferStarted = performance.now();
-          const transfer = binaryTransport.sendBatch(packed, batch.length);
+          let nativeTimings = null;
+          const transfer = binaryTransport.sendBatch(packed, batch.length, timings => {
+            nativeTimings = timings;
+          });
           binaryPendingBytes += packetBytes;
           const pending = transfer.then(count => {
             const elapsed = performance.now() - transferStarted;
             metrics.ackWaitMs += elapsed;
+            if (nativeTimings) {
+              metrics.nativeLockWaitMs += nativeTimings.lockWaitMs;
+              metrics.nativeValidationMs += nativeTimings.validationMs;
+              metrics.nativeMuxerWriteMs += nativeTimings.muxerWriteMs;
+              metrics.transportAckOverheadMs += Math.max(0, elapsed - nativeTimings.callbackMs);
+            }
             written += count;
           }, error => {
             failure = error;
@@ -609,6 +620,13 @@
         "puncak outstanding " + metrics.maxOutstandingPackets + " paket / " +
         (metrics.maxOutstandingBytes / (1024 * 1024)).toFixed(2) + " MiB · " +
         (metrics.bridgeBytes / (1024 * 1024)).toFixed(2) + " MiB.");
+      if (useBinaryTransport) {
+        logRender("Detail binary: lock native " + (metrics.nativeLockWaitMs / 1000).toFixed(2) +
+          " dtk · validasi paket " + (metrics.nativeValidationMs / 1000).toFixed(2) +
+          " dtk · tulis muxer " + (metrics.nativeMuxerWriteMs / 1000).toFixed(2) +
+          " dtk · transport/ACK di luar callback " +
+          (metrics.transportAckOverheadMs / 1000).toFixed(2) + " dtk.");
+      }
       logRender("Encoder: flush " + (metrics.flushMs / 1000).toFixed(2) + " dtk · output " +
         metrics.outputChunks + " chunk / " + (metrics.outputBytes / (1024 * 1024)).toFixed(2) +
         " MiB · antrean puncak " + metrics.maxObservedQueue + " · pipeline " + seconds.toFixed(2) + " dtk.");
