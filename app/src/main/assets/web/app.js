@@ -117,8 +117,9 @@
       $("codeStatus").style.color = "";
       $("codeStatus").textContent =
         "Kode berhasil dijalankan. WebGL2: " + (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
-        " · OffscreenCanvas: " + (caps.offscreenCanvas ? "tersedia" : "tidak terdeteksi") +
-        ". Jika kode memakai WebGL2 OffscreenCanvas, uji hasilnya di perangkat ini.";
+        " · WebGL1: " + (caps.webgl1 ? "tersedia" : "tidak terdeteksi") +
+        " · renderer aktif: " + caps.activeRenderer.activeMode +
+        ". Uji pilihan manual melalui MotionEngine.setRenderer('auto'|'webgl2'|'webgl1'|'2d').";
     } catch (error) {
       showError("Gagal menjalankan kode", error);
     }

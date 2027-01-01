@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MotionForge Renderer Benchmark</title>
+<style>
+  body { margin: 1rem; color: #eee; background: #171827; font: 14px sans-serif; }
+  label { display: inline-block; margin: .5rem 1rem .5rem 0; }
+  input { width: 13rem; }
+  button { padding: .6rem 1rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; }
+  figure { margin: 0; }
+  canvas { max-width: 100%; height: auto; background: #111; }
+</style>
+</head>
+<body>
+<h1>Renderer benchmark</h1>
+<p>Perbandingan ini mengukur raster Canvas, upload texture, submission draw, copy output, readback, dan pembuatan VideoFrame secara terpisah. Waktu draw call adalah waktu submission CPU, bukan waktu GPU. Timer GPU hanya ditampilkan bila extension tersedia.</p>
+<label>Resolusi (pisahkan koma) <input id="resolutions" value="1280x720,1920x1080,3840x2160"></label>
+<label>FPS <input id="rates" value="24,30,60"></label>
+<label>Jumlah layer <input id="layerCounts" value="1,4,12"></label>
+<label>Frame/skenario <input id="samples" type="number" min="3" max="120" value="12"></label>
+<label><input id="effects" type="checkbox" checked> shader effects</label>
+<label><input id="transforms" type="checkbox"> uji transformasi GPU</label>
+<button id="run">Mulai benchmark</button>
+<pre id="results">Siap. Benchmark berjalan lokal di browser; jalankan pada perangkat yang ingin dibandingkan.</pre>
+<div id="previews" class="previews"></div>
+<script src="engine/renderer-factory.js"></script>
+<script src="engine/renderer-benchmark.js"></script>
+</body>
+</html>
