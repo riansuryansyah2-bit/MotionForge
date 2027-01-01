@@ -47,7 +47,7 @@
       throw new Error("Render target Canvas tidak valid.");
     }
     canvas = targetCanvas;
-    ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw new Error("Canvas 2D tidak tersedia pada render target.");
     invalidateUserCache();
     return true;

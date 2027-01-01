@@ -1,0 +1,13 @@
+MotionForge build fix
+
+Files included:
+- app/src/main/java/com/motionforge/app/VideoEncoder.kt
+- app/src/main/assets/web/index.html
+
+Fixes:
+1. Corrected the invalid VideoCapabilities method name to isSizeSupported(width, height).
+2. Added the CLEAR, UNDO CLEAR, and PASTE buttons to index.html. The previous patch registered listeners for these IDs but did not add the elements to the page.
+
+The existing app.js listeners and Android clipboard bridge are retained from the preceding patch already installed in the repository.
+
+Note: this fixes compilation and makes the controls present in the UI. It does not guarantee 60 FPS; MediaCodec.configure() remains the final capability check.

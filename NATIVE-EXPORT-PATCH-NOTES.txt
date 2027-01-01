@@ -1,0 +1,59 @@
+MotionForge native MP4 export patch
+===================================
+
+What changed
+------------
+- Replaces the real-time MediaRecorder/canvas.captureStream export path with
+  Android MediaCodec AVC encoding and MediaMuxer MP4 packaging.
+- Sends each rendered Canvas frame with a presentation timestamp derived from
+  frameIndex / FPS. Render processing time no longer gets added to the media
+  timeline.
+- Uses a separate detached Canvas for export so the visible preview canvas is
+  not resized to 1080p/2K/4K during export.
+- Converts one RGBA frame at a time to YUV420 and releases it before processing
+  the next frame. It does not retain the entire animation as raw frames.
+- Prefers a hardware AVC encoder when Android reports one and checks codec
+  resolution/FPS support before starting.
+- Saves the MP4 in Download/MotionForge through MediaStore.
+
+Important limits
+----------------
+- This is a first native encoder implementation and has NOT been built or
+  tested on the user's Redmi 12 yet. Build with GitHub Actions and test before
+  relying on it.
+- The encoder needs an AVC codec that accepts YUV420 planar or semi-planar
+  input. If the device does not expose a compatible encoder for the selected
+  resolution/FPS, export will stop with an error rather than silently creating
+  a broken file.
+- Raw frame transfer from WebView to Android is computationally expensive.
+  2K/4K exports can take substantially longer and use significant temporary
+  memory. A slow export should still use the animation timeline timestamps.
+- The current native export is MP4/AVC only. WebM is not implemented in this
+  native path.
+- Audio preview/import remains separate; this patch does NOT mux audio into
+  the MP4. AAC audio muxing is a separate follow-up.
+- Grain/zoom and Turbo/Real-time/Compat controls that were not connected to
+  actual rendering were removed from the export panel to avoid false controls.
+- The old clipboard bridge and MediaStore save bridge methods are retained.
+
+Install
+-------
+1. Back up the current project.
+2. Extract this ZIP into ~/MotionForge and allow it to overwrite matching files.
+3. Run:
+     cd ~/MotionForge
+     git diff --check
+     node --check app/src/main/assets/web/app.js
+     node --check app/src/main/assets/web/engine/canvas-engine.js
+4. Review:
+     git status --short
+5. Commit and push:
+     git add app/src
+     git commit -m "Add timestamped native MP4 export"
+     git push origin main
+6. Wait for GitHub Actions. Do not install an APK unless the workflow succeeds.
+7. Test first at 720p, 30 FPS, 5 seconds. Check the MP4 duration and playback.
+   Then test 1080p. Try 2K/4K only after the lower-resolution test succeeds.
+
+If build fails, send the complete GitHub Actions error log. If build succeeds but
+export fails, send the Render Logs and selected resolution/FPS.

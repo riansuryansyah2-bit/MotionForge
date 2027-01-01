@@ -174,7 +174,6 @@
     previewRendering = true;
     const runId = ++previewRunId;
     const frameCount = Math.max(1, Math.ceil(duration * fps));
-    const frameInterval = 1000 / fps;
     const start = performance.now();
 
     $("previewRenderButton").disabled = true;
@@ -192,7 +191,7 @@
         const progress = Math.round((frame + 1) / frameCount * 100);
         $("renderInfo").textContent =
           "Preview render: " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
-        await new Promise(resolve => setTimeout(resolve, Math.max(0, frameInterval)));
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
 
       if (runId === previewRunId) {
@@ -328,13 +327,18 @@
         typeof AndroidBridge.startWebCodecsVideo !== "function") return false;
 
     let config = null;
-    for (const codec of ["avc1.420034", "avc1.420033", "avc1.420028"]) {
-      const candidate = {
-        codec: codec, width: w, height: h, bitrate: bitrate,
-        framerate: rate, avc: { format: "annexb" }
-      };
-      const support = await VideoEncoder.isConfigSupported(candidate);
-      if (support.supported) { config = candidate; break; }
+    // Utamakan encoder hardware (chip HP), baru pilihan otomatis.
+    for (const hardwareAcceleration of ["prefer-hardware", "no-preference"]) {
+      for (const codec of ["avc1.420034", "avc1.420033", "avc1.420028"]) {
+        const candidate = {
+          codec: codec, width: w, height: h, bitrate: bitrate,
+          framerate: rate, avc: { format: "annexb" },
+          hardwareAcceleration: hardwareAcceleration
+        };
+        const support = await VideoEncoder.isConfigSupported(candidate);
+        if (support.supported) { config = candidate; break; }
+      }
+      if (config) break;
     }
     if (!config) return false;
 
@@ -421,11 +425,14 @@
     try {
       encoder.configure(config);
       logRender("Mode cepat (WebCodecs): " + config.codec);
+      let drawMs = 0, waitMs = 0;
       for (let frame = 0; frame < frameCount; frame++) {
         if (exportCancelled) throw new Error("Render dibatalkan.");
         if (failure) throw failure;
 
+        const drawStart = performance.now();
         engine.renderAt(frame / rate);
+        drawMs += performance.now() - drawStart;
         const videoFrame = new VideoFrame(canvas, {
           timestamp: Math.round(frame * 1000000 / rate),
           duration: Math.round(1000000 / rate)
@@ -437,10 +444,20 @@
         }
 
         const waitStart = performance.now();
-        while (encoder.encodeQueueSize > 4 && !failure) {
+        while (encoder.encodeQueueSize > 8 && !failure) {
           if (performance.now() - waitStart > 15000) throw new Error("Encoder tidak merespons.");
-          await new Promise(resolve => setTimeout(resolve, 1));
+          // Lanjut segera saat antrean berkurang; timer hanya cadangan.
+          await new Promise(resolve => {
+            const done = () => {
+              clearTimeout(timer);
+              encoder.removeEventListener("dequeue", done);
+              resolve();
+            };
+            const timer = setTimeout(done, 20);
+            encoder.addEventListener("dequeue", done);
+          });
         }
+        waitMs += performance.now() - waitStart;
 
         if (frame % 10 === 0 || frame === frameCount - 1) {
           const progress = Math.round((frame + 1) / frameCount * 100);
@@ -455,6 +472,8 @@
       if (!flushWebCodecsBatch()) throw failure || new Error("Gagal mengirim batch frame.");
       if (failure) throw failure;
       if (written !== frameCount) throw new Error("Jumlah frame tidak lengkap.");
+      logRender("Per frame: gambar " + (drawMs / frameCount).toFixed(1) +
+        " ms, tunggu encoder " + (waitMs / frameCount).toFixed(1) + " ms.");
       return true;
     } finally {
       if (encoder.state !== "closed") encoder.close();
@@ -546,7 +565,10 @@
       logRender("Render berbasis timestamp: " + outW + "x" + outH +
         ", " + exportFps + " FPS, " + exportDuration + " detik. Output MP4.");
 
-      const renderContext = renderCanvas.getContext("2d", { willReadFrequently: true });
+      const readCanvas = document.createElement("canvas");
+      readCanvas.width = outW;
+      readCanvas.height = outH;
+      const renderContext = readCanvas.getContext("2d", { willReadFrequently: true });
       if (!renderContext) throw new Error("Tidak dapat membaca frame Canvas.");
 
       // Setiap frame diberi timestamp timeline. Kecepatan encoding tidak
@@ -562,6 +584,7 @@
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan frame.");
         }
 
+        renderContext.drawImage(renderCanvas, 0, 0);
         const pixels = renderContext.getImageData(0, 0, outW, outH).data;
         for (let offset = 0; offset < pixels.length; offset += chunkSize) {
           const end = Math.min(offset + chunkSize, pixels.length);
