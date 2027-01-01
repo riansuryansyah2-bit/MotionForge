@@ -6,9 +6,17 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.net.Uri
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebMessagePortCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.OutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -24,9 +32,138 @@ class WebAppBridge(context: Context) {
     private var exportFileName = "MotionForge-export.mp4"
     @Volatile private var nativeEncoderError: String = ""
 
+    // WebMessagePort callbacks run on a dedicated handler thread so H.264 writes
+    // and ACK generation never block the WebView UI thread.
+    private val binaryThread = HandlerThread("MotionForge-BinaryPort").apply { start() }
+    private val binaryHandler = Handler(binaryThread.looper)
+    @Volatile private var binaryPort: WebMessagePortCompat? = null
+    @Volatile private var binaryTransportAvailable = false
+    private val binaryStateLock = Any()
+    private var binaryExportActive = false
+    private var expectedBinarySequence = 0
+    private var lastBinarySequence = -1
+    private var lastBinaryAckCount = 0
+    private var binarySamplesWritten = 0
+
     private var pendingUri: android.net.Uri? = null
     private var pendingStream: OutputStream? = null
 
+    /** Called on the WebView/UI thread after the packaged page has loaded. */
+    fun initializeBinaryTransport(webView: WebView): Boolean {
+        val requiredFeatures = arrayOf(
+            WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL,
+            WebViewFeature.POST_WEB_MESSAGE,
+            WebViewFeature.WEB_MESSAGE_PORT_POST_MESSAGE,
+            WebViewFeature.WEB_MESSAGE_PORT_SET_MESSAGE_CALLBACK,
+            WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER
+        )
+        if (requiredFeatures.any { !WebViewFeature.isFeatureSupported(it) }) {
+            binaryTransportAvailable = false
+            return false
+        }
+
+        return try {
+            val ports = WebViewCompat.createWebMessageChannel(webView)
+            val nativePort = ports[0]
+            val javascriptPort = ports[1]
+            nativePort.setWebMessageCallback(binaryHandler,
+                object : WebMessagePortCompat.WebMessageCallbackCompat() {
+                    override fun onMessage(port: WebMessagePortCompat, message: WebMessageCompat) {
+                        handleBinaryPortMessage(port, message)
+                    }
+                }
+            )
+
+            val oldPort = binaryPort
+            binaryPort = nativePort
+            try { oldPort?.close() } catch (_: Throwable) {}
+            binaryTransportAvailable = true
+            WebViewCompat.postWebMessage(
+                webView,
+                WebMessageCompat("MOTIONFORGE_BINARY_V1", arrayOf(javascriptPort)),
+                Uri.parse("*")
+            )
+            true
+        } catch (t: Throwable) {
+            binaryTransportAvailable = false
+            nativeEncoderError = t.message ?: "Kanal transfer binary tidak tersedia."
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun isBinaryTransportAvailable(): Boolean = binaryTransportAvailable
+
+    private fun handleBinaryPortMessage(port: WebMessagePortCompat, message: WebMessageCompat) {
+        try {
+            if (message.type == WebMessageCompat.TYPE_STRING) {
+                when (message.data) {
+                    "READY" -> port.postMessage(WebMessageCompat("READY_ACK"))
+                    else -> port.postMessage(WebMessageCompat("ERR|-1|Pesan kontrol tidak dikenal"))
+                }
+                return
+            }
+            if (message.type != WebMessageCompat.TYPE_ARRAY_BUFFER) {
+                port.postMessage(WebMessageCompat("ERR|-1|Tipe pesan bukan ArrayBuffer"))
+                return
+            }
+
+            val packet = message.arrayBuffer
+            if (packet.size < 6) {
+                port.postMessage(WebMessageCompat("ERR|-1|Header paket binary tidak lengkap"))
+                return
+            }
+            val input = java.nio.ByteBuffer.wrap(packet).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val sequence = input.int
+            val sampleCount = input.short.toInt() and 0xffff
+            if (sampleCount !in 1..64 || !input.hasRemaining()) {
+                port.postMessage(WebMessageCompat("ERR|$sequence|Jumlah sample paket tidak valid"))
+                return
+            }
+
+            synchronized(binaryStateLock) {
+                if (!binaryExportActive) {
+                    port.postMessage(WebMessageCompat("ERR|$sequence|Sesi ekspor binary tidak aktif"))
+                    return
+                }
+                if (sequence == lastBinarySequence) {
+                    // Idempotent duplicate handling: ACK again, never write samples twice.
+                    port.postMessage(WebMessageCompat("ACK|$sequence|$lastBinaryAckCount"))
+                    return
+                }
+                if (sequence != expectedBinarySequence) {
+                    port.postMessage(WebMessageCompat("ERR|$sequence|Urutan paket tidak sesuai; expected=$expectedBinarySequence"))
+                    return
+                }
+
+                val payloadOffset = input.position()
+                val payloadLength = input.remaining()
+                val written = videoEncoder.writeEncodedBatch(packet, payloadOffset, payloadLength)
+                if (written != sampleCount) {
+                    nativeEncoderError = "Paket H.264 binary gagal ditulis ($written/$sampleCount sample)."
+                    port.postMessage(WebMessageCompat("ERR|$sequence|${nativeEncoderError}"))
+                    return
+                }
+
+                lastBinarySequence = sequence
+                lastBinaryAckCount = written
+                expectedBinarySequence++
+                binarySamplesWritten += written
+                port.postMessage(WebMessageCompat("ACK|$sequence|$written"))
+            }
+        } catch (t: Throwable) {
+            nativeEncoderError = t.message ?: "Gagal memproses paket H.264 binary."
+            try { port.postMessage(WebMessageCompat("ERR|-1|${nativeEncoderError.replace('|', '/')}")) } catch (_: Throwable) {}
+        }
+    }
+
+    fun closeBinaryTransport() {
+        binaryTransportAvailable = false
+        synchronized(binaryStateLock) { binaryExportActive = false }
+        try { binaryPort?.close() } catch (_: Throwable) {}
+        binaryPort = null
+        try { binaryThread.quitSafely() } catch (_: Throwable) {}
+    }
 
     @JavascriptInterface
     fun startNativeVideoEncoder(width: Int, height: Int, fps: Int, bitrate: Int, fileName: String): String {
@@ -46,6 +183,13 @@ class WebAppBridge(context: Context) {
             nativeEncoderError = ""
             exportFileName = fileName
             videoEncoder.startExternal(width, height, fps, fileName)
+            synchronized(binaryStateLock) {
+                binaryExportActive = true
+                expectedBinarySequence = 0
+                lastBinarySequence = -1
+                lastBinaryAckCount = 0
+                binarySamplesWritten = 0
+            }
             true
         } catch (e: Exception) {
             nativeEncoderError = e.message ?: "Gagal menyiapkan MP4."
@@ -108,10 +252,21 @@ class WebAppBridge(context: Context) {
     @JavascriptInterface
     fun finishNativeVideoEncoder(): Boolean {
         return try {
-            val ok = videoEncoder.finish()
-            if (!ok && nativeEncoderError.isBlank()) nativeEncoderError = "Video gagal disimpan."
+            // Use the same lock order as binary packet handling (state -> encoder).
+            // Once finalization starts, no later port callback can enter the muxer.
+            val ok = synchronized(binaryStateLock) {
+                binaryExportActive = false
+                videoEncoder.finish()
+            }
+            if (!ok) {
+                if (nativeEncoderError.isBlank()) {
+                    nativeEncoderError = "Video gagal disimpan."
+                }
+                videoEncoder.cancel()
+            }
             ok
         } catch (e: Exception) {
+            synchronized(binaryStateLock) { binaryExportActive = false }
             nativeEncoderError = e.message ?: "Gagal menyelesaikan video."
             videoEncoder.cancel()
             false
@@ -151,7 +306,11 @@ class WebAppBridge(context: Context) {
             wavStream?.close()
             wavStream = null
             val wav = pendingWav ?: throw IllegalStateException("Data audio tidak tersedia.")
-            val video = videoEncoder.finishToFile() ?: throw IllegalStateException("File video tidak tersedia.")
+            val video = synchronized(binaryStateLock) {
+                // Stop accepting port callbacks before closing the video muxer.
+                binaryExportActive = false
+                videoEncoder.finishToFile()
+            } ?: throw IllegalStateException("File video tidak tersedia.")
             pendingVideo = video
             if (!audioMuxer.mux(video, wav, exportFileName)) {
                 throw IllegalStateException("MP4 audio gagal disimpan.")
@@ -160,8 +319,10 @@ class WebAppBridge(context: Context) {
             pendingVideo = null
             true
         } catch (e: Exception) {
+            synchronized(binaryStateLock) { binaryExportActive = false }
             nativeEncoderError = e.message ?: "Gagal menggabungkan audio dan video."
             videoEncoder.cancel()
+            cancelNativeAudio()
             false
         }
     }
@@ -178,6 +339,7 @@ class WebAppBridge(context: Context) {
 
     @JavascriptInterface
     fun cancelNativeVideoEncoder() {
+        synchronized(binaryStateLock) { binaryExportActive = false }
         videoEncoder.cancel()
         cancelNativeAudio()
     }

@@ -116,9 +116,20 @@ class VideoEncoder(private val context: Context) {
         fps = frameRate
         outputName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .ifBlank { "MotionForge-export.mp4" }
+
         val file = File(context.cacheDir, "motionforge-${System.currentTimeMillis()}.mp4")
+        val newMuxer = try {
+            MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        } catch (t: Throwable) {
+            try { file.delete() } catch (_: Throwable) {}
+            throw t
+        }
+
         tempFile = file
-        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        muxer = newMuxer
+        muxerStarted = false
+        trackIndex = -1
+        finished = false
         externalMode = true
     }
 
@@ -139,20 +150,73 @@ class VideoEncoder(private val context: Context) {
         if (!externalMode) return -1
         return try {
             val bytes = Base64.decode(encoded, Base64.DEFAULT)
-            val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            var written = 0
+            writeEncodedBatch(bytes, 0, bytes.size)
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
+    /**
+     * Binary WebMessagePort path. The byte range contains only repeated records:
+     * timestampUs:uint64 LE, keyFrame:uint8, payloadLength:uint32 LE, Annex-B bytes.
+     */
+    @Synchronized
+    fun writeEncodedBatch(data: ByteArray, offset: Int, length: Int): Int {
+        if (!externalMode || offset < 0 || length <= 0 ||
+            offset > data.size - length
+        ) return -1
+
+        return try {
+            val input = ByteBuffer.wrap(data, offset, length)
+                .slice()
+                .order(ByteOrder.LITTLE_ENDIAN)
+
+            val samples = ArrayList<Triple<Long, Boolean, ByteArray>>()
+            var previousTimestamp = -1L
+
+            // Validasi seluruh record terlebih dahulu.
             while (input.hasRemaining()) {
                 if (input.remaining() < 13) return -1
+
                 val timestampUs = input.long
-                val keyFrame = input.get().toInt() != 0
-                val length = input.int
-                if (timestampUs < 0 || length <= 0 || length > input.remaining()) return -1
-                val sample = ByteArray(length)
+                val keyFlag = input.get().toInt() and 0xff
+                val sampleLength = input.int
+
+                if (timestampUs < 0L ||
+                    timestampUs < previousTimestamp ||
+                    keyFlag !in 0..1 ||
+                    sampleLength <= 0 ||
+                    sampleLength > input.remaining()
+                ) return -1
+
+                val sample = ByteArray(sampleLength)
                 input.get(sample)
-                if (!writeEncodedBytes(sample, timestampUs, keyFrame)) return -1
-                written++
+
+                val units = splitNalUnits(sample)
+                if (units.isEmpty() ||
+                    units.none { nalType(it) in 1..5 }
+                ) return -1
+
+                if (!muxerStarted && samples.isEmpty()) {
+                    if (units.none { nalType(it) == 7 } ||
+                        units.none { nalType(it) == 8 }
+                    ) return -1
+                }
+
+                samples.add(Triple(timestampUs, keyFlag == 1, sample))
+                previousTimestamp = timestampUs
             }
-            written
+
+            if (samples.isEmpty()) return -1
+
+            // Tulis hanya setelah seluruh record valid.
+            for ((timestamp, keyFrame, sample) in samples) {
+                if (!writeEncodedBytes(sample, timestamp, keyFrame)) {
+                    return -1
+                }
+            }
+
+            samples.size
         } catch (_: Throwable) {
             -1
         }
@@ -436,10 +500,21 @@ class VideoEncoder(private val context: Context) {
 
     @Synchronized
     fun finish(): Boolean {
-        val file = finishToFile() ?: return false
-        val saved = copyToDownloads(file, outputName)
-        file.delete()
-        return saved
+        val file = try {
+            finishToFile()
+        } catch (_: Throwable) {
+            cancel()
+            return false
+        } ?: run {
+            cancel()
+            return false
+        }
+
+        return try {
+            copyToDownloads(file, outputName)
+        } finally {
+            try { file.delete() } catch (_: Throwable) {}
+        }
     }
 
     private fun copyToDownloads(file: File, name: String): Boolean {
