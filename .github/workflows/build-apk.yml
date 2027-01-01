@@ -47,6 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           node tools/test_binary_transport.cjs
+          node tools/test_long_audio_export.cjs
+          node tools/test_export_timing.cjs
           while IFS= read -r -d '' file; do
             node --check "$file"
           done < <(find app/src/main/assets/web -type f -name '*.js' -print0)

@@ -159,10 +159,20 @@
     animationId = requestAnimationFrame(playLoop);
   }
 
+  function frameCountFor(seconds, rate) {
+    const frameCount = Math.ceil(seconds * rate);
+    const lastTimestamp = Math.round((frameCount - 1) * 1000000 / rate);
+    if (!Number.isSafeInteger(frameCount) || frameCount < 1 ||
+        !Number.isSafeInteger(lastTimestamp)) {
+      throw new Error("Durasi terlalu besar untuk menghitung frame dan timestamp dengan aman.");
+    }
+    return frameCount;
+  }
+
   function updateDuration() {
     let value = Number(durationInput.value);
     if (!Number.isFinite(value)) value = 10;
-    value = Math.max(1, Math.min(120, value));
+    value = Math.max(1, value);
     duration = value;
     durationInput.value = value;
     if (currentTime > duration) currentTime = duration;
@@ -177,10 +187,16 @@
 
   async function renderPreview() {
     if (previewRendering) return;
+    let frameCount;
+    try {
+      frameCount = frameCountFor(duration, fps);
+    } catch (error) {
+      $("renderInfo").textContent = "Preview gagal: " + error.message;
+      return;
+    }
     stopPlayback();
     previewRendering = true;
     const runId = ++previewRunId;
-    const frameCount = Math.max(1, Math.ceil(duration * fps));
     const start = performance.now();
 
     $("previewRenderButton").disabled = true;
@@ -618,9 +634,10 @@
     const previewCanvas = engine.getCanvas();
     const old = { width: previewCanvas.width, height: previewCanvas.height };
     const renderCanvas = document.createElement("canvas");
-    const frameCount = Math.max(1, Math.round(exportDuration * exportFps));
+    let frameCount = 0;
     const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
     const filename = "MotionForge-" + Date.now() + ".mp4";
+    const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
     let nativeStarted = false;
 
     exportCancelled = false;
@@ -630,6 +647,24 @@
     $("exportProgressBar").style.width = "0%";
 
     try {
+      frameCount = frameCountFor(exportDuration, exportFps);
+      if (audioCount > 0) {
+        const audioFrames = Math.ceil(exportDuration * 44100);
+        const audioDataBytes = audioFrames * 4;
+        if (!Number.isSafeInteger(audioFrames) || audioFrames < 1 ||
+            !Number.isSafeInteger(audioDataBytes) || audioDataBytes > 0xffffffff - 36) {
+          throw new Error("Durasi audio melebihi kapasitas format WAV PCM stereo 16-bit.");
+        }
+      }
+      if (typeof AndroidBridge.checkExportStorage !== "function") {
+        throw new Error("Pemeriksaan penyimpanan tidak tersedia. Perbarui aplikasi sebelum mengekspor.");
+      }
+      const storageCheck = AndroidBridge.checkExportStorage(exportDuration, bitrate, audioCount > 0);
+      if (!storageCheck || !storageCheck.startsWith("OK:")) {
+        throw new Error((storageCheck || AndroidBridge.getNativeEncoderError() ||
+          "Pemeriksaan kapasitas penyimpanan gagal.").replace(/^ERROR:/, ""));
+      }
+
       $("exportStatus").textContent = "Menyiapkan encoder Android...";
       engine.setRenderTarget(renderCanvas);
       engine.setOutputSize(outW, outH);
@@ -708,31 +743,32 @@
       }
 
       if (exportCancelled) throw new Error("Render dibatalkan.");
-      const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
       if (audioCount > 0) {
         $("exportStatus").textContent = "Merender dan mencampur " + audioCount + " track audio...";
         const audioMixStarted = performance.now();
-        const wav = await MotionAudio.exportWav(exportDuration, 44100);
-        logRender("Audio mix WAV: " + ((performance.now() - audioMixStarted) / 1000).toFixed(2) +
-          " dtk · " + (wav ? (wav.length / (1024 * 1024)).toFixed(2) : "0") + " MiB.");
-        if (exportCancelled) throw new Error("Render dibatalkan.");
-        if (!wav || !AndroidBridge.beginNativeAudio()) {
+        if (!AndroidBridge.beginNativeAudio()) {
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan audio untuk MP4.");
         }
         const audioTransferStarted = performance.now();
         let audioTransferCalls = 0;
         const audioChunkSize = 96 * 1024;
-        for (let offset = 0; offset < wav.length; offset += audioChunkSize) {
-          if (exportCancelled) throw new Error("Render dibatalkan.");
-          const end = Math.min(offset + audioChunkSize, wav.length);
-          if (!AndroidBridge.writeNativeAudioChunk(toBase64(wav.subarray(offset, end)))) {
-            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
-          }
-          audioTransferCalls++;
-          const progress = Math.round((offset + (end - offset)) / wav.length * 100);
-          $("exportStatus").textContent = "Menyiapkan audio AAC " + progress + "%";
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
+        const audioExport = await MotionAudio.exportWav(exportDuration, 44100,
+          async (chunk, renderedFrames, totalFrames) => {
+            if (exportCancelled) throw new Error("Render dibatalkan.");
+            for (let offset = 0; offset < chunk.length; offset += audioChunkSize) {
+              const end = Math.min(offset + audioChunkSize, chunk.length);
+              if (!AndroidBridge.writeNativeAudioChunk(toBase64(chunk.subarray(offset, end)))) {
+                throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
+              }
+              audioTransferCalls++;
+            }
+            const progress = Math.round(renderedFrames / totalFrames * 100);
+            $("exportStatus").textContent = "Menyiapkan audio AAC " + progress + "%";
+            await new Promise(resolve => setTimeout(resolve, 0));
+          });
+        if (!audioExport) throw new Error("Gagal merender audio proyek.");
+        logRender("Audio mix WAV: " + ((performance.now() - audioMixStarted) / 1000).toFixed(2) +
+          " dtk · " + (audioExport.dataBytes / (1024 * 1024)).toFixed(2) + " MiB.");
         logRender("Transfer WAV: " + ((performance.now() - audioTransferStarted) / 1000).toFixed(2) +
           " dtk · " + audioTransferCalls + " panggilan bridge.");
         const audioMuxStarted = performance.now();
