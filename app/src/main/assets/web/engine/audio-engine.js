@@ -175,66 +175,134 @@
     event.target.value = "";
   });
 
-  async function exportWav(durationSeconds, sampleRate = 44100) {
-    const duration = Math.max(0, Math.min(120, Number(durationSeconds) || 0));
-    if (!tracks.length || duration <= 0) return null;
+  async function exportWav(durationSeconds, sampleRate = 44100, onChunk) {
+    const duration = Number(durationSeconds);
+    if (!tracks.length || !Number.isFinite(duration) || duration <= 0) return null;
+    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000) {
+      throw new Error("Sample rate audio harus antara 8.000 dan 48.000 Hz.");
+    }
+    if (typeof onChunk !== "function") {
+      throw new Error("Ekspor audio memerlukan penerima data WAV bertahap.");
+    }
+
     const frames = Math.ceil(duration * sampleRate);
-    const offline = new OfflineAudioContext(2, frames, sampleRate);
-    const decoder = new AudioContext({ sampleRate });
-    for (const track of tracks) {
-      if (track.muted || track.volume <= 0 || track.start >= duration) continue;
-      const sourceBytes = await track.file.arrayBuffer();
-      const decoded = await decoder.decodeAudioData(sourceBytes.slice(0));
-      const trimStart = Math.max(0, Math.min(decoded.duration, track.trimIn || 0));
-      const trimEnd = Math.max(trimStart, Math.min(decoded.duration,
-        track.trimOut > 0 ? track.trimOut : decoded.duration));
-      const segment = trimEnd - trimStart;
-      if (segment <= 0) continue;
-      const source = offline.createBufferSource();
-      source.buffer = decoded;
-      source.loop = !!track.loop;
-      source.loopStart = trimStart;
-      source.loopEnd = trimEnd;
-      const gain = offline.createGain();
-      const startAt = Math.max(0, track.start);
-      const stopAt = Math.min(duration, startAt + (track.loop ? duration : segment));
-      const base = Math.max(0, Math.min(2, track.volume));
-      gain.gain.setValueAtTime(0, startAt);
-      if (track.fadeIn > 0) {
-        gain.gain.linearRampToValueAtTime(base, Math.min(stopAt, startAt + track.fadeIn));
-      } else {
-        gain.gain.setValueAtTime(base, startAt);
-      }
-      if (!track.loop && track.fadeOut > 0) {
-        const fadeStart = Math.max(startAt, stopAt - track.fadeOut);
-        gain.gain.setValueAtTime(base, fadeStart);
-        gain.gain.linearRampToValueAtTime(0, stopAt);
-      }
-      source.connect(gain).connect(offline.destination);
-      source.start(startAt, trimStart);
-      source.stop(stopAt);
-    }
-    await decoder.close();
-    const rendered = await offline.startRendering();
-    const left = rendered.getChannelData(0);
-    const right = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : left;
     const dataBytes = frames * 4;
-    const wav = new ArrayBuffer(44 + dataBytes);
-    const view = new DataView(wav);
-    const write = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
-    write(0, 'RIFF'); view.setUint32(4, 36 + dataBytes, true); write(8, 'WAVE');
-    write(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
-    view.setUint16(22, 2, true); view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 4, true); view.setUint16(32, 4, true);
-    view.setUint16(34, 16, true); write(36, 'data'); view.setUint32(40, dataBytes, true);
-    let offset = 44;
-    for (let i = 0; i < frames; i++) {
-      const l = Math.max(-1, Math.min(1, left[i]));
-      const r = Math.max(-1, Math.min(1, right[i]));
-      view.setInt16(offset, l < 0 ? l * 32768 : l * 32767, true); offset += 2;
-      view.setInt16(offset, r < 0 ? r * 32768 : r * 32767, true); offset += 2;
+    if (!Number.isSafeInteger(frames) || frames < 1 ||
+        !Number.isSafeInteger(dataBytes) || dataBytes > 0xffffffff - 36) {
+      throw new Error("Durasi audio melebihi kapasitas format WAV PCM stereo 16-bit.");
     }
-    return new Uint8Array(wav);
+
+    const header = new Uint8Array(44);
+    const headerView = new DataView(header.buffer);
+    const write = (offset, value) => {
+      for (let i = 0; i < value.length; i++) header[offset + i] = value.charCodeAt(i);
+    };
+    write(0, "RIFF"); headerView.setUint32(4, 36 + dataBytes, true); write(8, "WAVE");
+    write(12, "fmt "); headerView.setUint32(16, 16, true); headerView.setUint16(20, 1, true);
+    headerView.setUint16(22, 2, true); headerView.setUint32(24, sampleRate, true);
+    headerView.setUint32(28, sampleRate * 4, true); headerView.setUint16(32, 4, true);
+    headerView.setUint16(34, 16, true); write(36, "data"); headerView.setUint32(40, dataBytes, true);
+    await onChunk(header, 0, frames);
+
+    let decoder;
+    try {
+      decoder = new AudioContext({ sampleRate });
+      const decodedTracks = [];
+      for (const track of tracks) {
+        if (track.muted || track.volume <= 0 || track.start >= duration) continue;
+        const decoded = await decoder.decodeAudioData((await track.file.arrayBuffer()).slice(0));
+        const trimStart = Math.max(0, Math.min(decoded.duration, track.trimIn || 0));
+        const trimEnd = Math.max(trimStart, Math.min(decoded.duration,
+          track.trimOut > 0 ? track.trimOut : decoded.duration));
+        const segment = trimEnd - trimStart;
+        if (segment > 0) decodedTracks.push({ track, decoded, trimStart, trimEnd, segment });
+      }
+
+      const chunkFrames = sampleRate * 5;
+      for (let offset = 0; offset < frames; offset += chunkFrames) {
+        const count = Math.min(chunkFrames, frames - offset);
+        const chunkStart = offset / sampleRate;
+        const chunkEnd = (offset + count) / sampleRate;
+        let offline;
+        try {
+          offline = new OfflineAudioContext(2, count, sampleRate);
+        } catch (error) {
+          if (error && (error.name === "QuotaExceededError" || error.name === "RangeError" ||
+              /memory|allocation/i.test(error.message || ""))) {
+            throw new Error("Memori perangkat tidak cukup untuk merender segmen audio.");
+          }
+          throw error;
+        }
+
+        for (const item of decodedTracks) {
+          const { track, decoded, trimStart, trimEnd, segment } = item;
+          const startAt = Math.max(track.start, chunkStart);
+          const stopAt = Math.min(duration, chunkEnd,
+            track.loop ? duration : track.start + segment);
+          if (stopAt <= startAt) continue;
+
+          const elapsed = startAt - track.start;
+          let sourceOffset = trimStart + elapsed;
+          if (track.loop) sourceOffset = trimStart + (elapsed % segment);
+          const source = offline.createBufferSource();
+          source.buffer = decoded;
+          source.loop = !!track.loop;
+          source.loopStart = trimStart;
+          source.loopEnd = trimEnd;
+
+          const localStart = startAt - chunkStart;
+          const localStop = stopAt - chunkStart;
+          const gain = offline.createGain();
+          const base = Math.max(0, Math.min(2, track.volume));
+          gain.gain.setValueAtTime(0, localStart);
+          if (track.fadeIn > 0) {
+            const fadeEnd = Math.min(localStop, localStart + Math.max(0, track.fadeIn - elapsed));
+            if (fadeEnd > localStart) gain.gain.linearRampToValueAtTime(base, fadeEnd);
+            else gain.gain.setValueAtTime(base, localStart);
+          } else {
+            gain.gain.setValueAtTime(base, localStart);
+          }
+          if (!track.loop && track.fadeOut > 0) {
+            const fadeStartAt = track.start + segment - track.fadeOut;
+            if (stopAt > fadeStartAt) {
+              if (startAt >= fadeStartAt) {
+                const remainingFade = Math.max(0, Math.min(1,
+                  (track.start + segment - startAt) / track.fadeOut));
+                gain.gain.setValueAtTime(base * remainingFade, localStart);
+              } else {
+                gain.gain.setValueAtTime(base, fadeStartAt - chunkStart);
+              }
+              gain.gain.linearRampToValueAtTime(0, localStop);
+            }
+          }
+          source.connect(gain).connect(offline.destination);
+          source.start(localStart, sourceOffset);
+          source.stop(localStop);
+        }
+
+        const rendered = await offline.startRendering();
+        const left = rendered.getChannelData(0);
+        const right = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : left;
+        const pcm = new Uint8Array(count * 4);
+        const pcmView = new DataView(pcm.buffer);
+        for (let i = 0, byte = 0; i < count; i++, byte += 4) {
+          const l = Math.max(-1, Math.min(1, left[i]));
+          const r = Math.max(-1, Math.min(1, right[i]));
+          pcmView.setInt16(byte, l < 0 ? l * 32768 : l * 32767, true);
+          pcmView.setInt16(byte + 2, r < 0 ? r * 32768 : r * 32767, true);
+        }
+        await onChunk(pcm, offset + count, frames);
+      }
+    } catch (error) {
+      if (error && (error.name === "QuotaExceededError" || error.name === "RangeError" ||
+          /out of memory|memory allocation|not enough memory/i.test(error.message || ""))) {
+        throw new Error("Memori perangkat tidak cukup untuk merender audio proyek.");
+      }
+      throw error;
+    } finally {
+      if (decoder && decoder.state !== "closed") await decoder.close();
+    }
+    return { frames, dataBytes };
   }
 
   window.MotionAudio = {
