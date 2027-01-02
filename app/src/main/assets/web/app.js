@@ -114,11 +114,16 @@
       engine.setRatio(ratioInput.value);
       draw(currentTime);
       $("previewStatus").textContent = "CUSTOM CODE";
-      const caps = engine.getCapabilities();
+      const caps = engine.getCapabilities() || {};
+      const renderer = caps.activeRenderer || {};
+      const rendererCaps = caps.rendererCapabilities || {};
+      const webgpu = rendererCaps.webgpu || {};
+
       $("codeStatus").style.color = "";
       $("codeStatus").textContent =
-        "Kode berhasil dijalankan. Renderer aktif: " + caps.activeRenderer.activeMode +
-        " · WebGPU: " + (caps.rendererCapabilities.webgpu.supported ? "terdeteksi" : "tidak tersedia") +
+        "Kode berhasil dijalankan. Renderer aktif: " +
+        (renderer.activeMode || "Canvas 2D") +
+        " · WebGPU: " + (webgpu.supported ? "terdeteksi" : "tidak tersedia") +
         " · WebGL2: " + (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
         " · WebGL1: " + (caps.webgl1 ? "tersedia" : "tidak terdeteksi") +
         ".";
@@ -672,7 +677,7 @@
 
       $("exportStatus").textContent = "Menyiapkan encoder Android...";
       await engine.waitForRenderer();
-      engine.setRenderTarget(renderCanvas);
+      await engine.setRenderTarget(renderCanvas);
       engine.setOutputSize(outW, outH);
       const rendererInfo = engine.getRendererInfo();
       logRender("[GPU] Renderer aktif: " + (rendererInfo.activeMode || "belum terdeteksi") +
@@ -821,7 +826,7 @@
       logRender("ERROR: " + message);
     } finally {
       try {
-        engine.setRenderTarget(previewCanvas);
+        await engine.setRenderTarget(previewCanvas);
         engine.setOutputSize(old.width, old.height);
         if (exportSucceeded) {
           // The export loop renders into a separate canvas and must not leave

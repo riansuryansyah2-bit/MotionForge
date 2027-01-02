@@ -2,6 +2,8 @@
   "use strict";
 
   const previewCanvas = document.getElementById("previewCanvas");
+  let outputCanvas = previewCanvas;
+  let rendererReady = Promise.resolve(null);
   let canvas = previewCanvas;
   let ctx = canvas.getContext("2d", { alpha: false });
 
@@ -72,15 +74,39 @@
 
   // Render ke canvas terpisah agar preview editor tidak ikut berubah ukuran
   // selama ekspor resolusi tinggi.
-  function setRenderTarget(targetCanvas) {
+  async function setRenderTarget(targetCanvas) {
     if (!targetCanvas || typeof targetCanvas.getContext !== "function") {
-      throw new Error("Render target Canvas tidak valid.");
+      throw new Error("Target render tidak valid.");
     }
-    canvas = targetCanvas;
-    ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) throw new Error("Canvas 2D tidak tersedia pada render target.");
-    invalidateCanvasCache();
-    invalidateUserCache();
+
+    outputCanvas = targetCanvas;
+
+    if (outputCanvas === canvas) {
+      return true;
+    }
+
+    if (window.MotionRenderer) {
+      try {
+        rendererReady = MotionRenderer.initialize(canvas, width, height);
+        await rendererReady;
+        console.info("[Renderer] Siap:", MotionRenderer.getInfo());
+        return true;
+      } catch (error) {
+        rendererReady = Promise.resolve(null);
+        console.warn("[Renderer] GPU tidak tersedia, memakai Canvas 2D:", error);
+      }
+    }
+
+    // Fallback: output canvas tetap menggunakan Canvas 2D.
+    const outputContext = outputCanvas.getContext("2d", { alpha: false });
+    if (!outputContext) {
+      outputCanvas = canvas;
+      throw new Error("Canvas 2D fallback tidak tersedia.");
+    }
+
+    outputCanvas.width = width;
+    outputCanvas.height = height;
+    outputContext.drawImage(canvas, 0, 0, width, height);
     return true;
   }
 
@@ -211,17 +237,40 @@
     drawTitle(t);
   }
 
-  function renderAt(time) {
+  async function renderAt(time) {
     const t = Math.max(0, Number(time) || 0);
+
     if (userDraw) {
-      // draw() harus menggambar seluruh frame; clear agar frame sebelumnya tidak tertinggal.
       ctx.clearRect(0, 0, width, height);
       userDraw(ctx, t, width, height);
-      return;
+    } else if (scene === "text") {
+      drawText(t);
+    } else if (scene === "orbit") {
+      drawOrbit(t);
+    } else {
+      drawParticles(t);
     }
-    if (scene === "text") drawText(t);
-    else if (scene === "orbit") drawOrbit(t);
-    else drawParticles(t);
+
+    if (outputCanvas !== canvas) {
+      if (window.MotionRenderer && MotionRenderer.isInitialized()) {
+        try {
+          await MotionRenderer.present(canvas, outputCanvas, width, height);
+          return;
+        } catch (error) {
+          console.warn("[Renderer] Present GPU gagal:", error);
+        }
+      }
+
+      const outputContext = outputCanvas.getContext("2d", { alpha: false });
+      if (outputContext) {
+        if (outputCanvas.width !== width || outputCanvas.height !== height) {
+          outputCanvas.width = width;
+          outputCanvas.height = height;
+        }
+        outputContext.clearRect(0, 0, width, height);
+        outputContext.drawImage(canvas, 0, 0, width, height);
+      }
+    }
   }
 
   function getCapabilities() {
@@ -242,10 +291,73 @@
     setRenderTarget,
     setScene,
     compileUserCode,
-    getCanvas: function () { return canvas; },
+    getCanvas: function () { return outputCanvas; },
     getCapabilities,
+
+    waitForRenderer: async function () {
+      try {
+        await rendererReady;
+      } catch (error) {
+        console.warn("[Renderer] Inisialisasi GPU gagal:", error);
+      }
+      return window.MotionRenderer
+        ? window.MotionRenderer.getInfo()
+        : {
+            activeMode: "Canvas 2D",
+            threeRevision: null,
+            initialized: false
+          };
+    },
+
+    getRendererInfo: function () {
+      if (window.MotionRenderer &&
+          typeof window.MotionRenderer.getInfo === "function") {
+        return window.MotionRenderer.getInfo();
+      }
+
+      return {
+        activeMode: "Canvas 2D",
+        threeRevision: null,
+        initialized: false
+      };
+    },
+
     getUserCode: function () { return userCode; }
   };
 
   setRatio("16:9");
+
+  // Siapkan target GPU preview secara asynchronous.
+  // Jika GPU gagal, preview Canvas 2D tetap berjalan.
+  (function initializePreviewRenderer() {
+    const wrap = previewCanvas.parentElement;
+    if (!wrap) return;
+
+    const gpuPreview = document.createElement("canvas");
+    gpuPreview.id = "motionGpuPreview";
+    gpuPreview.width = previewCanvas.width;
+    gpuPreview.height = previewCanvas.height;
+    gpuPreview.style.position = "absolute";
+    gpuPreview.style.inset = "0";
+    gpuPreview.style.width = "100%";
+    gpuPreview.style.height = "100%";
+    gpuPreview.style.display = "block";
+    gpuPreview.style.pointerEvents = "none";
+
+    if (getComputedStyle(wrap).position === "static") {
+      wrap.style.position = "relative";
+    }
+
+    wrap.appendChild(gpuPreview);
+    outputCanvas = gpuPreview;
+
+    setRenderTarget(gpuPreview).then(function () {
+      renderAt(0);
+      console.info("[Renderer]", MotionRenderer.getInfo());
+    }).catch(function (error) {
+      console.warn("[Renderer] Preview memakai fallback:", error);
+      outputCanvas = canvas;
+      gpuPreview.remove();
+    });
+  })();
 })();
