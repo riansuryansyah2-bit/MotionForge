@@ -11,27 +11,9 @@
   let gpuCanvas = null;
   let activeMode = "Canvas 2D";
   let revision = null;
+  let lastError = null;
   let width = 640;
   let height = 360;
-
-  async function loadThree() {
-    if (three) return three;
-
-    try {
-      const gpu = await import("../vendor/three/three.webgpu.js");
-      if (gpu.WebGPURenderer) {
-        three = gpu;
-        revision = gpu.REVISION;
-        return three;
-      }
-    } catch (error) {
-      console.warn("[GPU] WebGPU module gagal:", error);
-    }
-
-    three = await import("../vendor/three/three.module.js");
-    revision = three.REVISION;
-    return three;
-  }
 
   function disposeRenderer() {
     if (renderer) {
@@ -51,17 +33,16 @@
   }
 
   async function createRenderer() {
-    let gpuLib = null;
-
-    // Prioritas pertama: Three.js WebGPU.
+    // PRIORITAS 1: WebGPU
     try {
-      gpuLib = await import("../vendor/three/three.webgpu.js");
+      const gpuLib = await import("../vendor/three/three.webgpu.js");
 
       if (gpuLib.WebGPURenderer && navigator.gpu) {
         const candidateCanvas = document.createElement("canvas");
+        let candidate = null;
 
         try {
-          const candidate = new gpuLib.WebGPURenderer({
+          candidate = new gpuLib.WebGPURenderer({
             canvas: candidateCanvas,
             antialias: false,
             alpha: false,
@@ -75,28 +56,40 @@
           renderer = candidate;
           gpuCanvas = candidateCanvas;
           activeMode = "Three.js WebGPU";
+          lastError = null;
 
-          console.info("[GPU] Three.js WebGPU berhasil diinisialisasi.");
+          console.info("[GPU] WebGPU aktif.");
           return;
         } catch (error) {
-          console.warn("[GPU] WebGPU gagal, mencoba WebGL2:", error);
-          try { candidateCanvas.remove(); } catch (_) {}
+          lastError = "WebGPU: " + (error.message || String(error));
+          console.warn("[GPU] WebGPU gagal:", error);
+          if (candidate) {
+            try { candidate.dispose(); } catch (_) {}
+          }
+          candidateCanvas.remove();
         }
       } else {
-        console.warn("[GPU] WebGPU tidak tersedia pada perangkat ini.");
+        lastError = "WebGPU tidak tersedia pada WebView.";
+        console.warn("[GPU]", lastError);
       }
     } catch (error) {
-      console.warn("[GPU] Modul WebGPU gagal dimuat:", error);
+      lastError = "Modul WebGPU: " + (error.message || String(error));
+      console.warn("[GPU]", lastError);
     }
 
-    // Fallback: muat modul Three.js standar yang memiliki WebGLRenderer.
-    const glLib = await import("../vendor/three/three.module.js");
+    // PRIORITAS 2: Three.js WebGL2
+    try {
+      const glLib = await import("../vendor/three/three.module.js");
 
-    if (glLib.WebGLRenderer) {
+      if (!glLib.WebGLRenderer) {
+        throw new Error("WebGLRenderer tidak ditemukan dalam modul Three.js.");
+      }
+
       const candidateCanvas = document.createElement("canvas");
+      let candidate = null;
 
       try {
-        const candidate = new glLib.WebGLRenderer({
+        candidate = new glLib.WebGLRenderer({
           canvas: candidateCanvas,
           antialias: false,
           alpha: false,
@@ -104,22 +97,40 @@
           preserveDrawingBuffer: true
         });
 
+        const gl = candidate.getContext();
+
+        if (!gl || typeof gl.texStorage2D !== "function") {
+          throw new Error("Konteks WebGL2 tidak berhasil dibuat.");
+        }
+
         three = glLib;
         revision = glLib.REVISION;
         renderer = candidate;
         gpuCanvas = candidateCanvas;
         activeMode = "Three.js WebGL2";
+        lastError = null;
 
-        console.info("[GPU] Three.js WebGL2 berhasil diinisialisasi.");
+        console.info("[GPU] Three.js WebGL2 aktif.");
+        console.info("[GPU] WebGL:", gl.getParameter(gl.VERSION));
+        console.info("[GPU] Vendor:", gl.getParameter(gl.VENDOR));
+
         return;
       } catch (error) {
-        console.warn("[GPU] WebGL2 gagal:", error);
-        try { candidateCanvas.remove(); } catch (_) {}
+        lastError = "WebGL2: " + (error.message || String(error));
+        console.error("[GPU] Inisialisasi WebGL2 gagal:", error);
+
+        if (candidate) {
+          try { candidate.dispose(); } catch (_) {}
+        }
+        candidateCanvas.remove();
       }
+    } catch (error) {
+      lastError = "Modul Three.js WebGL: " + (error.message || String(error));
+      console.error("[GPU]", lastError);
     }
 
     activeMode = "Canvas 2D";
-    throw new Error("Three.js WebGPU dan WebGL2 tidak dapat diinisialisasi.");
+    throw new Error(lastError || "WebGPU dan WebGL2 gagal diinisialisasi.");
   }
 
   async function initialize(sourceCanvas, outputWidth, outputHeight) {
@@ -130,27 +141,38 @@
 
     await createRenderer();
 
-    renderer.setPixelRatio(1);
-    renderer.setSize(width, height, false);
+    try {
+      renderer.setPixelRatio(1);
+      renderer.setSize(width, height, false);
 
-    scene = new three.Scene();
-    camera = new three.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
-    camera.position.z = 1;
+      scene = new three.Scene();
+      camera = new three.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      camera.position.z = 1;
 
-    texture = new three.CanvasTexture(sourceCanvas);
-    texture.colorSpace = three.SRGBColorSpace;
-    texture.minFilter = three.LinearFilter;
-    texture.magFilter = three.LinearFilter;
+      texture = new three.CanvasTexture(sourceCanvas);
+      texture.colorSpace = three.SRGBColorSpace;
+      texture.minFilter = three.LinearFilter;
+      texture.magFilter = three.LinearFilter;
 
-    material = new three.MeshBasicMaterial({
-      map: texture,
-      toneMapped: false
-    });
+      material = new three.MeshBasicMaterial({
+        map: texture,
+        toneMapped: false
+      });
 
-    mesh = new three.Mesh(new three.PlaneGeometry(2, 2), material);
-    scene.add(mesh);
+      mesh = new three.Mesh(
+        new three.PlaneGeometry(2, 2),
+        material
+      );
 
-    return getInfo();
+      scene.add(mesh);
+
+      return getInfo();
+    } catch (error) {
+      lastError = "Persiapan scene: " + (error.message || String(error));
+      disposeRenderer();
+      activeMode = "Canvas 2D";
+      throw error;
+    }
   }
 
   async function present(sourceCanvas, outputCanvas, outputWidth, outputHeight) {
@@ -174,12 +196,10 @@
       renderer.render(scene, camera);
     }
 
-    const ctx = outputCanvas.getContext("2d", {
-      alpha: false
-    });
+    const ctx = outputCanvas.getContext("2d", { alpha: false });
 
     if (!ctx) {
-      throw new Error("Tidak dapat menyalin hasil GPU ke canvas output.");
+      throw new Error("Canvas output tidak dapat menerima hasil GPU.");
     }
 
     if (outputCanvas.width !== width || outputCanvas.height !== height) {
@@ -191,13 +211,25 @@
     ctx.drawImage(gpuCanvas, 0, 0, width, height);
   }
 
+  function disable(error) {
+    lastError = error
+      ? (error.message || String(error))
+      : "Renderer GPU dinonaktifkan.";
+
+    disposeRenderer();
+    activeMode = "Canvas 2D";
+
+    console.error("[GPU] Beralih ke Canvas 2D:", lastError);
+  }
+
   function getInfo() {
     return {
       activeMode,
       threeRevision: revision,
       initialized: !!renderer,
       width,
-      height
+      height,
+      error: lastError
     };
   }
 
@@ -205,6 +237,7 @@
     initialize,
     present,
     dispose: disposeRenderer,
+    disable,
     getInfo,
     isInitialized: function () {
       return !!renderer;

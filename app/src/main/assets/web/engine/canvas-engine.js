@@ -257,7 +257,11 @@
           await MotionRenderer.present(canvas, outputCanvas, width, height);
           return;
         } catch (error) {
-          console.warn("[Renderer] Present GPU gagal:", error);
+          console.error("[Renderer] Present GPU gagal:", error);
+
+          if (typeof MotionRenderer.disable === "function") {
+            MotionRenderer.disable(error);
+          }
         }
       }
 
@@ -280,7 +284,23 @@
       const test = document.createElement("canvas");
       webgl2 = !!test.getContext("webgl2");
     } catch (_) {}
-    return { webgl2, offscreenCanvas: offscreen };
+    let webgpu = false;
+    try {
+      webgpu = !!(navigator.gpu);
+    } catch (_) {}
+
+    return {
+      webgl2,
+      webgl1: false,
+      webgpu,
+      offscreenCanvas: offscreen,
+      activeRenderer: window.MotionRenderer
+        ? window.MotionRenderer.getInfo()
+        : {
+            activeMode: "Canvas 2D",
+            initialized: false
+          }
+    };
   }
 
   window.MotionEngine = {

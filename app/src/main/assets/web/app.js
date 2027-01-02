@@ -107,26 +107,43 @@
     draw(currentTime);
   }
 
-  function runUserCode() {
+  async function runUserCode() {
     stopPlayback();
+
     try {
       engine.compileUserCode(editor.value);
       engine.setRatio(ratioInput.value);
-      draw(currentTime);
+
+      // Tunggu renderer sebenarnya selesai diinisialisasi.
+      await engine.waitForRenderer();
+      await draw(currentTime);
+
       $("previewStatus").textContent = "CUSTOM CODE";
+
       const caps = engine.getCapabilities() || {};
-      const renderer = caps.activeRenderer || {};
-      const rendererCaps = caps.rendererCapabilities || {};
-      const webgpu = rendererCaps.webgpu || {};
+      const info = engine.getRendererInfo
+        ? engine.getRendererInfo()
+        : (caps.activeRenderer || {});
+
+      const mode = info.activeMode || "Canvas 2D";
+      const initialized = !!info.initialized;
 
       $("codeStatus").style.color = "";
+
       $("codeStatus").textContent =
         "Kode berhasil dijalankan. Renderer aktif: " +
-        (renderer.activeMode || "Canvas 2D") +
-        " · WebGPU: " + (webgpu.supported ? "terdeteksi" : "tidak tersedia") +
-        " · WebGL2: " + (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
-        " · WebGL1: " + (caps.webgl1 ? "tersedia" : "tidak terdeteksi") +
+        mode +
+        " · Three.js: " +
+        (info.threeRevision ? "r" + info.threeRevision : "tidak aktif") +
+        " · WebGPU: " +
+        (caps.webgpu ? "tersedia" : "tidak tersedia") +
+        " · WebGL2: " +
+        (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
+        " · Status: " +
+        (initialized ? "terinisialisasi" : "fallback") +
+        (info.error ? " · Detail: " + info.error : "") +
         ".";
+
     } catch (error) {
       showError("Gagal menjalankan kode", error);
     }
