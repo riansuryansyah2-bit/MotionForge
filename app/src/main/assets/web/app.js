@@ -85,9 +85,10 @@
 
   function draw(time) {
     currentTime = Math.min(duration, Math.max(0, time));
-    engine.renderAt(currentTime);
+    const renderResult = engine.renderAt(currentTime);
     if (window.MotionAudio) window.MotionAudio.setTime(currentTime);
     updateUI();
+    return Promise.resolve(renderResult);
   }
 
   function showError(prefix, error) {
@@ -116,15 +117,17 @@
       const caps = engine.getCapabilities();
       $("codeStatus").style.color = "";
       $("codeStatus").textContent =
-        "Kode berhasil dijalankan. WebGL2: " + (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
-        " · OffscreenCanvas: " + (caps.offscreenCanvas ? "tersedia" : "tidak terdeteksi") +
-        ". Jika kode memakai WebGL2 OffscreenCanvas, uji hasilnya di perangkat ini.";
+        "Kode berhasil dijalankan. Renderer aktif: " + caps.activeRenderer.activeMode +
+        " · WebGPU: " + (caps.rendererCapabilities.webgpu.supported ? "terdeteksi" : "tidak tersedia") +
+        " · WebGL2: " + (caps.webgl2 ? "tersedia" : "tidak terdeteksi") +
+        " · WebGL1: " + (caps.webgl1 ? "tersedia" : "tidak terdeteksi") +
+        ".";
     } catch (error) {
       showError("Gagal menjalankan kode", error);
     }
   }
 
-  function playLoop(timestamp) {
+  async function playLoop(timestamp) {
     if (!playing) return;
     const frameInterval = 1000 / Math.min(60, fps);
     if (!lastFrameTime) lastFrameTime = timestamp;
@@ -133,11 +136,12 @@
       const delta = Math.min((timestamp - lastFrameTime) / 1000, 0.1);
       lastFrameTime = timestamp;
       try {
-        draw(currentTime + delta);
+        await draw(currentTime + delta);
       } catch (error) {
         showError("Animasi berhenti", error);
         return;
       }
+      if (!playing) return;
       if (currentTime >= duration) {
         stopPlayback();
         if (window.MotionAudio) window.MotionAudio.pause();
@@ -145,7 +149,7 @@
         return;
       }
     }
-    animationId = requestAnimationFrame(playLoop);
+    if (playing) animationId = requestAnimationFrame(playLoop);
   }
 
   function startPlayback() {
@@ -159,10 +163,20 @@
     animationId = requestAnimationFrame(playLoop);
   }
 
+  function frameCountFor(seconds, rate) {
+    const frameCount = Math.ceil(seconds * rate);
+    const lastTimestamp = Math.round((frameCount - 1) * 1000000 / rate);
+    if (!Number.isSafeInteger(frameCount) || frameCount < 1 ||
+        !Number.isSafeInteger(lastTimestamp)) {
+      throw new Error("Durasi terlalu besar untuk menghitung frame dan timestamp dengan aman.");
+    }
+    return frameCount;
+  }
+
   function updateDuration() {
     let value = Number(durationInput.value);
     if (!Number.isFinite(value)) value = 10;
-    value = Math.max(1, Math.min(120, value));
+    value = Math.max(1, value);
     duration = value;
     durationInput.value = value;
     if (currentTime > duration) currentTime = duration;
@@ -177,10 +191,16 @@
 
   async function renderPreview() {
     if (previewRendering) return;
+    let frameCount;
+    try {
+      frameCount = frameCountFor(duration, fps);
+    } catch (error) {
+      $("renderInfo").textContent = "Preview gagal: " + error.message;
+      return;
+    }
     stopPlayback();
     previewRendering = true;
     const runId = ++previewRunId;
-    const frameCount = Math.max(1, Math.ceil(duration * fps));
     const start = performance.now();
 
     $("previewRenderButton").disabled = true;
@@ -194,7 +214,7 @@
       for (let frame = 0; frame < frameCount; frame++) {
         if (runId !== previewRunId) break;
         const time = Math.min(duration, frame / fps);
-        draw(time);
+        await draw(time);
         const progress = Math.round((frame + 1) / frameCount * 100);
         $("renderInfo").textContent =
           "Preview render: " + progress + "% · Frame " + (frame + 1) + "/" + frameCount;
@@ -202,7 +222,7 @@
       }
 
       if (runId === previewRunId) {
-        draw(0);
+        await draw(0);
         const elapsed = ((performance.now() - start) / 1000).toFixed(1);
         $("renderInfo").textContent =
           "Pemeriksaan preview selesai dalam " + elapsed +
@@ -492,7 +512,7 @@
         if (failure) throw failure;
 
         const drawStarted = performance.now();
-        engine.renderAt(frame / rate);
+        await engine.renderAt(frame / rate);
         metrics.drawMs += performance.now() - drawStarted;
 
         const frameStarted = performance.now();
@@ -618,10 +638,12 @@
     const previewCanvas = engine.getCanvas();
     const old = { width: previewCanvas.width, height: previewCanvas.height };
     const renderCanvas = document.createElement("canvas");
-    const frameCount = Math.max(1, Math.round(exportDuration * exportFps));
+    let frameCount = 0;
     const bitrate = Math.max(1, Number($("bitrate").value) || 16) * 1000000;
     const filename = "MotionForge-" + Date.now() + ".mp4";
+    const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
     let nativeStarted = false;
+    let exportSucceeded = false;
 
     exportCancelled = false;
     $("exportButton").disabled = true;
@@ -630,9 +652,32 @@
     $("exportProgressBar").style.width = "0%";
 
     try {
+      frameCount = frameCountFor(exportDuration, exportFps);
+      if (audioCount > 0) {
+        const audioFrames = Math.ceil(exportDuration * 44100);
+        const audioDataBytes = audioFrames * 4;
+        if (!Number.isSafeInteger(audioFrames) || audioFrames < 1 ||
+            !Number.isSafeInteger(audioDataBytes) || audioDataBytes > 0xffffffff - 36) {
+          throw new Error("Durasi audio melebihi kapasitas format WAV PCM stereo 16-bit.");
+        }
+      }
+      if (typeof AndroidBridge.checkExportStorage !== "function") {
+        throw new Error("Pemeriksaan penyimpanan tidak tersedia. Perbarui aplikasi sebelum mengekspor.");
+      }
+      const storageCheck = AndroidBridge.checkExportStorage(exportDuration, bitrate, audioCount > 0);
+      if (!storageCheck || !storageCheck.startsWith("OK:")) {
+        throw new Error((storageCheck || AndroidBridge.getNativeEncoderError() ||
+          "Pemeriksaan kapasitas penyimpanan gagal.").replace(/^ERROR:/, ""));
+      }
+
       $("exportStatus").textContent = "Menyiapkan encoder Android...";
+      await engine.waitForRenderer();
       engine.setRenderTarget(renderCanvas);
       engine.setOutputSize(outW, outH);
+      const rendererInfo = engine.getRendererInfo();
+      logRender("[GPU] Renderer aktif: " + (rendererInfo.activeMode || "belum terdeteksi") +
+        " · Three.js: " + (rendererInfo.threeRevision ? "r" + rendererInfo.threeRevision : "fallback/tidak dimuat") +
+        " · Resolusi: " + outW + "x" + outH + " · FPS: " + exportFps);
 
       const startedAt = performance.now();
       let fast = false;
@@ -672,7 +717,7 @@
         if (exportCancelled) throw new Error("Render dibatalkan.");
 
         const frameTime = frame / exportFps;
-        engine.renderAt(frameTime);
+        await engine.renderAt(frameTime);
 
         if (!AndroidBridge.beginNativeFrame()) {
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan frame.");
@@ -708,31 +753,32 @@
       }
 
       if (exportCancelled) throw new Error("Render dibatalkan.");
-      const audioCount = window.MotionAudio && MotionAudio.getTrackCount ? MotionAudio.getTrackCount() : 0;
       if (audioCount > 0) {
         $("exportStatus").textContent = "Merender dan mencampur " + audioCount + " track audio...";
         const audioMixStarted = performance.now();
-        const wav = await MotionAudio.exportWav(exportDuration, 44100);
-        logRender("Audio mix WAV: " + ((performance.now() - audioMixStarted) / 1000).toFixed(2) +
-          " dtk · " + (wav ? (wav.length / (1024 * 1024)).toFixed(2) : "0") + " MiB.");
-        if (exportCancelled) throw new Error("Render dibatalkan.");
-        if (!wav || !AndroidBridge.beginNativeAudio()) {
+        if (!AndroidBridge.beginNativeAudio()) {
           throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal menyiapkan audio untuk MP4.");
         }
         const audioTransferStarted = performance.now();
         let audioTransferCalls = 0;
         const audioChunkSize = 96 * 1024;
-        for (let offset = 0; offset < wav.length; offset += audioChunkSize) {
-          if (exportCancelled) throw new Error("Render dibatalkan.");
-          const end = Math.min(offset + audioChunkSize, wav.length);
-          if (!AndroidBridge.writeNativeAudioChunk(toBase64(wav.subarray(offset, end)))) {
-            throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
-          }
-          audioTransferCalls++;
-          const progress = Math.round((offset + (end - offset)) / wav.length * 100);
-          $("exportStatus").textContent = "Menyiapkan audio AAC " + progress + "%";
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
+        const audioExport = await MotionAudio.exportWav(exportDuration, 44100,
+          async (chunk, renderedFrames, totalFrames) => {
+            if (exportCancelled) throw new Error("Render dibatalkan.");
+            for (let offset = 0; offset < chunk.length; offset += audioChunkSize) {
+              const end = Math.min(offset + audioChunkSize, chunk.length);
+              if (!AndroidBridge.writeNativeAudioChunk(toBase64(chunk.subarray(offset, end)))) {
+                throw new Error(AndroidBridge.getNativeEncoderError() || "Gagal mengirim data audio.");
+              }
+              audioTransferCalls++;
+            }
+            const progress = Math.round(renderedFrames / totalFrames * 100);
+            $("exportStatus").textContent = "Menyiapkan audio AAC " + progress + "%";
+            await new Promise(resolve => setTimeout(resolve, 0));
+          });
+        if (!audioExport) throw new Error("Gagal merender audio proyek.");
+        logRender("Audio mix WAV: " + ((performance.now() - audioMixStarted) / 1000).toFixed(2) +
+          " dtk · " + (audioExport.dataBytes / (1024 * 1024)).toFixed(2) + " MiB.");
         logRender("Transfer WAV: " + ((performance.now() - audioTransferStarted) / 1000).toFixed(2) +
           " dtk · " + audioTransferCalls + " panggilan bridge.");
         const audioMuxStarted = performance.now();
@@ -764,6 +810,7 @@
         ((performance.now() - startedAt) / 1000).toFixed(1) + " detik)";
       logRender("Selesai. " + frameCount + " frame, durasi timeline " +
         duration + " detik. Tersimpan di Download/MotionForge/" + filename);
+      exportSucceeded = true;
     } catch (error) {
       if (nativeStarted) {
         try { AndroidBridge.cancelNativeVideoEncoder(); } catch (_) {}
@@ -776,7 +823,16 @@
       try {
         engine.setRenderTarget(previewCanvas);
         engine.setOutputSize(old.width, old.height);
-        draw(Math.min(currentTime, duration));
+        if (exportSucceeded) {
+          // The export loop renders into a separate canvas and must not leave
+          // the editor preview parked on its pre-export (usually zero) time.
+          // Restart the editor preview from frame zero after a successful export.
+          currentTime = 0;
+          await draw(0);
+          startPlayback();
+        } else {
+          await draw(Math.min(currentTime, duration));
+        }
       } catch (restoreError) {
         logRender("Peringatan pemulihan preview: " + restoreError.message);
       }
@@ -791,4 +847,7 @@
   applyScene();
   runUserCode();
   draw(0);
+  engine.waitForRenderer().then(() => draw(currentTime)).catch(error => {
+    logRender("ERROR: Renderer gagal diinisialisasi: " + error.message);
+  });
 })();

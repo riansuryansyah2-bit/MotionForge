@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.StatFs
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
@@ -163,6 +164,33 @@ class WebAppBridge(context: Context) {
         try { binaryPort?.close() } catch (_: Throwable) {}
         binaryPort = null
         try { binaryThread.quitSafely() } catch (_: Throwable) {}
+    }
+
+    /** Checks temporary cache capacity before allocating a potentially large export. */
+    @JavascriptInterface
+    fun checkExportStorage(durationSeconds: Double, bitrateBitsPerSecond: Long, includeAudio: Boolean): String {
+        return try {
+            if (!durationSeconds.isFinite() || durationSeconds <= 0.0 ||
+                bitrateBitsPerSecond <= 0L) {
+                return "ERROR:Durasi atau bitrate ekspor tidak valid."
+            }
+            val videoBytes = (durationSeconds * bitrateBitsPerSecond.toDouble() / 8.0)
+            if (!videoBytes.isFinite() || videoBytes > Long.MAX_VALUE.toDouble() / 2.0) {
+                return "ERROR:Ukuran ekspor terlalu besar untuk diperiksa."
+            }
+            val audioBytes = if (includeAudio) durationSeconds * 44100.0 * 4.0 else 0.0
+            val requiredBytes = (videoBytes * 2.0 + audioBytes + 64.0 * 1024.0 * 1024.0)
+                .toLong().coerceAtLeast(64L * 1024L * 1024L)
+            val availableBytes = StatFs(appContext.cacheDir.absolutePath).availableBytes
+            if (availableBytes < requiredBytes) {
+                "ERROR:Ruang penyimpanan sementara tidak cukup. Dibutuhkan sekitar " +
+                    "${requiredBytes / (1024L * 1024L)} MiB, tersedia ${availableBytes / (1024L * 1024L)} MiB."
+            } else {
+                "OK:$availableBytes"
+            }
+        } catch (error: Exception) {
+            "ERROR:Gagal memeriksa penyimpanan: ${error.message ?: "kesalahan tidak diketahui"}"
+        }
     }
 
     @JavascriptInterface

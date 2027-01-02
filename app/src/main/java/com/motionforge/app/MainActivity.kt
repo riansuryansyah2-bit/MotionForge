@@ -7,9 +7,12 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : Activity() {
 
@@ -21,11 +24,23 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val requestUrl = request?.url ?: return null
+                    return assetLoader.shouldInterceptRequest(requestUrl)
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
                     super.onPageFinished(view, url)
                     // The page's message listener is installed by app.js before this callback.
@@ -57,7 +72,9 @@ class MainActivity : Activity() {
             }
             webAppBridge = WebAppBridge(this@MainActivity)
             addJavascriptInterface(webAppBridge, "AndroidBridge")
-            loadUrl("file:///android_asset/web/index.html")
+            // Serve local assets from a stable HTTPS origin so ES module imports
+            // (Three.js WebGPU/WebGL) work reliably in Android WebView.
+            loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
         }
 
         // Beri jarak dari status bar dan tombol navigasi.

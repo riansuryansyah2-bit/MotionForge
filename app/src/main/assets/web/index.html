@@ -41,14 +41,16 @@
     <h2>Project Settings</h2>
     <div class="settings-grid">
       <label>Duration (seconds)
-        <input id="duration" type="number" min="1" max="120" value="10">
-        <small>Maksimal 120 detik</small>
+        <input id="duration" type="number" min="1" value="10">
+        <small>Durasi dibatasi kapasitas perangkat saat ekspor.</small>
       </label>
       <label>Frame Rate
         <select id="fps">
           <option value="24">24 FPS</option>
+          <option value="25">25 FPS</option>
           <option value="30" selected>30 FPS</option>
           <option value="48">48 FPS</option>
+          <option value="50">50 FPS</option>
           <option value="60">60 FPS</option>
         </select>
         <small>Maksimal 60 FPS</small>
@@ -137,12 +139,13 @@
       <button id="pasteCodeButton" class="secondary" type="button">PASTE</button>
     </div>
     <div id="codeStatus" class="render-info">Kode contoh siap dimuat.</div>
-    <p class="hint">Catatan: kode yang memakai WebGL2/OffscreenCanvas hanya berjalan jika fitur tersebut tersedia di Android System WebView perangkat.</p>
+    <p class="hint">Renderer dipilih otomatis: Three.js WebGPU bila valid, lalu Three.js/WebGL atau WebGL 2, dengan Canvas 2D khusus. Uji mode melalui MotionEngine.setRenderer(...) atau renderer-benchmark.html.</p>
   </section>
 
   <section class="panel"><h2>RENDER LOGS</h2><pre id="renderLogs" class="render-logs">[READY] MotionForge siap.</pre></section>
   <footer>MotionForge Studio · Android</footer>
 </div>
+<script src="engine/renderer-factory.js"></script>
 <script src="engine/canvas-engine.js"></script>
 <script src="engine/audio-engine.js"></script>
 <script src="engine/binary-transport.js"></script>
