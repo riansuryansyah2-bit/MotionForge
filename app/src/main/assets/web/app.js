@@ -872,4 +872,219 @@
   engine.waitForRenderer().then(() => draw(currentTime)).catch(error => {
     logRender("ERROR: Renderer gagal diinisialisasi: " + error.message);
   });
+
+  // =========================================================
+  // MOTIONFORGE 3D MODEL IMPORTER
+  // =========================================================
+
+  function initialize3DImporter() {
+    const fileInput = $("model3DFile");
+    const importButton = $("model3DImportButton");
+    const refreshButton = $("model3DRefreshButton");
+
+    if (!fileInput || !importButton || !engine) return;
+
+    const status = $("model3DProgress");
+    const compression = $("model3DCompression");
+    const objectList = $("model3DObjects");
+    const engineStatus = $("model3DEngineStatus");
+
+    let selectedFile = null;
+    let importedModels = [];
+    let importing = false;
+
+    function setStatus(message, error) {
+      status.textContent = message;
+      status.style.color = error ? "#ff8585" : "";
+    }
+
+    function refreshCompression() {
+      try {
+        const info = engine.get3DCompressionInfo
+          ? engine.get3DCompressionInfo()
+          : null;
+
+        if (!info) {
+          compression.textContent = "Status decoder belum tersedia.";
+          return;
+        }
+
+        compression.textContent =
+          "DRACO: " + (info.draco ? "READY" : "UNAVAILABLE") +
+          " · Meshopt: " + (info.meshopt ? "READY" : "UNAVAILABLE") +
+          " · KTX2: " + (info.ktx2 ? "READY" : "UNAVAILABLE") +
+          (info.errors && info.errors.length
+            ? " · " + info.errors.join(" | ")
+            : "");
+      } catch (error) {
+        compression.textContent =
+          "Gagal membaca status decoder: " + error.message;
+      }
+    }
+
+    function refreshObjects() {
+      if (!importedModels.length) {
+        objectList.textContent = "Belum ada objek 3D.";
+        return;
+      }
+
+      objectList.replaceChildren();
+
+      importedModels.forEach((model, index) => {
+        const row = document.createElement("div");
+        row.className = "render-info";
+        row.textContent =
+          (index + 1) + ". " + model.name +
+          " · ID: " + model.id +
+          " · Animasi: " + model.animations;
+        objectList.appendChild(row);
+      });
+    }
+
+    fileInput.addEventListener("change", function () {
+      selectedFile = fileInput.files && fileInput.files[0]
+        ? fileInput.files[0]
+        : null;
+
+      if (!selectedFile) {
+        setStatus("Tidak ada file dipilih.");
+        return;
+      }
+
+      const extension = selectedFile.name
+        .split(".").pop().toLowerCase();
+
+      if (extension !== "glb" && extension !== "gltf") {
+        selectedFile = null;
+        setStatus("Format tidak didukung. Pilih GLB atau GLTF.", true);
+        return;
+      }
+
+      setStatus(
+        "File dipilih: " + selectedFile.name +
+        " · " + (selectedFile.size / 1048576).toFixed(2) + " MB"
+      );
+    });
+
+    importButton.addEventListener("click", async function () {
+      if (importing) return;
+
+      if (!selectedFile) {
+        setStatus("Pilih file GLB atau GLTF terlebih dahulu.", true);
+        return;
+      }
+
+      importing = true;
+      importButton.disabled = true;
+
+      let objectUrl = null;
+
+      try {
+        setStatus("Memeriksa renderer Three.js...");
+
+        await engine.waitForRenderer();
+
+        const rendererInfo = engine.getRendererInfo
+          ? engine.getRendererInfo()
+          : {};
+
+        if (!rendererInfo.initialized) {
+          throw new Error(
+            "Renderer 3D belum aktif. Periksa dukungan WebGPU/WebGL2."
+          );
+        }
+
+        const extension = selectedFile.name
+          .split(".").pop().toLowerCase();
+
+        if (extension === "gltf") {
+          setStatus(
+            "GLTF dipilih. File ini harus menggunakan data URI " +
+            "untuk aset eksternal pada importer tahap awal."
+          );
+        }
+
+        if (
+          window.MotionRenderer &&
+          !window.MotionRenderer.isProjectActive()
+        ) {
+          setStatus("Membuat scene 3D...");
+          engine.create3DProject({});
+        }
+
+        refreshCompression();
+
+        setStatus("Menyiapkan model: " + selectedFile.name);
+
+        objectUrl = URL.createObjectURL(selectedFile);
+
+        const result = await engine.load3DModel(objectUrl, {
+          name: selectedFile.name,
+          reuseExisting: false,
+          onProgress: function (event) {
+            if (event && event.total > 0) {
+              const percent = Math.round(
+                event.loaded / event.total * 100
+              );
+              setStatus("Memuat model: " + percent + "%");
+            } else {
+              setStatus("Sedang memuat model 3D...");
+            }
+          }
+        });
+
+        if (!result || !result.id) {
+          throw new Error("Model dimuat tetapi ID objek tidak ditemukan.");
+        }
+
+        importedModels.push({
+          id: result.id,
+          name: selectedFile.name,
+          animations: result.animations || 0
+        });
+
+        refreshObjects();
+
+        if (window.MotionRenderer &&
+            typeof window.MotionRenderer.renderProject === "function") {
+          window.MotionRenderer.renderProject();
+        }
+
+        setStatus(
+          "BERHASIL: " + selectedFile.name +
+          " · " + (result.animations || 0) + " animasi ditemukan."
+        );
+
+        engineStatus.textContent = rendererInfo.activeMode || "3D READY";
+
+      } catch (error) {
+        setStatus(
+          "GAGAL IMPORT: " +
+          (error && error.message ? error.message : String(error)),
+          true
+        );
+      } finally {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        importing = false;
+        importButton.disabled = false;
+        refreshCompression();
+      }
+    });
+
+    refreshButton.addEventListener("click", function () {
+      refreshCompression();
+
+      const info = engine.getRendererInfo
+        ? engine.getRendererInfo()
+        : {};
+
+      engineStatus.textContent =
+        info.activeMode || "RENDERER UNKNOWN";
+    });
+
+    refreshCompression();
+  }
+
+  initialize3DImporter();
+
 })();

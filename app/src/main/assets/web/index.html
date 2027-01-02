@@ -109,6 +109,41 @@
     <div id="renderInfo" class="render-info">Belum ada preview render.</div>
   </section>
 
+
+  <section class="panel" id="model3DPanel">
+    <div class="section-heading">
+      <h2>3D MODEL STUDIO</h2>
+      <span id="model3DEngineStatus">THREE.JS</span>
+    </div>
+
+    <div class="settings-grid">
+      <label>
+        Import model 3D
+        <input id="model3DFile" type="file"
+          accept=".glb,.gltf,model/gltf-binary,model/gltf+json">
+      </label>
+    </div>
+
+    <div class="action-row">
+      <button id="model3DImportButton" type="button">IMPORT MODEL</button>
+      <button id="model3DRefreshButton" class="secondary" type="button">
+        REFRESH STATUS
+      </button>
+    </div>
+
+    <div id="model3DProgress" class="render-info">
+      Belum ada model yang diimpor.
+    </div>
+
+    <div id="model3DCompression" class="render-info">
+      Decoder: menunggu pemeriksaan.
+    </div>
+
+    <h3>SCENE OBJECTS</h3>
+    <div id="model3DObjects" class="render-info">
+      Belum ada objek 3D.
+    </div>
+  </section>
   <section class="panel" id="audioPanel">
     <h2>Audio Timeline</h2>
     <p class="hint">Impor beberapa file audio untuk preview musik, voice-over, efek suara, dan ambience. Atur posisi, potongan, volume, fade, dan loop tiap track.</p>
@@ -145,6 +180,14 @@
   <section class="panel"><h2>RENDER LOGS</h2><pre id="renderLogs" class="render-logs">[READY] MotionForge siap.</pre></section>
   <footer>MotionForge Studio · Android</footer>
 </div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
 <script src="engine/renderer-factory.js"></script>
 <script src="engine/canvas-engine.js"></script>
 <script src="engine/audio-engine.js"></script>

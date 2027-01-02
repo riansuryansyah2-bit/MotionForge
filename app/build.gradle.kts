@@ -11,8 +11,8 @@ android {
         applicationId = "com.motionforge.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1-stage3"
+        versionCode = 3
+        versionName = "1.1-stage2-fixed"
     }
 
     compileOptions {

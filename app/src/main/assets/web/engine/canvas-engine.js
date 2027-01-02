@@ -3,6 +3,7 @@
 
   const previewCanvas = document.getElementById("previewCanvas");
   let outputCanvas = previewCanvas;
+  let gpuPreviewCanvas = null;
   let rendererReady = Promise.resolve(null);
   let canvas = previewCanvas;
   let ctx = canvas.getContext("2d", { alpha: false });
@@ -79,6 +80,12 @@
       throw new Error("Target render tidak valid.");
     }
 
+    if (targetCanvas === canvas && gpuPreviewCanvas &&
+        window.MotionRenderer && MotionRenderer.isInitialized()) {
+      outputCanvas = gpuPreviewCanvas;
+      return true;
+    }
+
     outputCanvas = targetCanvas;
 
     if (outputCanvas === canvas) {
@@ -111,6 +118,9 @@
   }
 
   function setScene(name, text) {
+    if (window.MotionRenderer && MotionRenderer.isProjectActive()) {
+      MotionRenderer.disposeProject();
+    }
     userDraw = null;
     userCode = "";
     scene = name;
@@ -118,6 +128,9 @@
   }
 
   function compileUserCode(source) {
+    if (window.MotionRenderer && MotionRenderer.isProjectActive()) {
+      MotionRenderer.disposeProject();
+    }
     const code = String(source || "");
     if (!code.trim()) throw new Error("Editor masih kosong.");
 
@@ -240,6 +253,37 @@
   async function renderAt(time) {
     const t = Math.max(0, Number(time) || 0);
 
+    // Scene proyek 3D menggunakan renderer yang sama untuk preview dan export.
+    if (
+      outputCanvas !== canvas &&
+      window.MotionRenderer &&
+      MotionRenderer.isInitialized() &&
+      MotionRenderer.isProjectActive()
+    ) {
+      await MotionRenderer.renderProject(t, outputCanvas, width, height);
+      return;
+    }
+
+    // Scene bawaan partikel dan orbit digambar langsung oleh Three.js.
+    // Custom Canvas dan template teks tetap memakai jalur legacy.
+    if (
+      !userDraw &&
+      outputCanvas !== canvas &&
+      window.MotionRenderer &&
+      MotionRenderer.isInitialized() &&
+      (scene === "particles" || scene === "orbit") &&
+      typeof MotionRenderer.renderNative === "function"
+    ) {
+      try {
+        await MotionRenderer.renderNative(
+          scene, t, outputCanvas, width, height, canvas
+        );
+        return;
+      } catch (error) {
+        console.warn("[Renderer] Native scene gagal, mencoba legacy:", error);
+      }
+    }
+
     if (userDraw) {
       ctx.clearRect(0, 0, width, height);
       userDraw(ctx, t, width, height);
@@ -342,6 +386,73 @@
       };
     },
 
+    create3DProject: function (options) {
+      return MotionRenderer.createProject(options);
+    },
+    add3DObject: function (type, options) {
+      return MotionRenderer.addObject(type, options);
+    },
+    add3DLight: function (type, options) {
+      return MotionRenderer.addLight(type, options);
+    },
+    load3DTexture: function (url, objectId, options) {
+      return MotionRenderer.loadTexture(url, objectId, options);
+    },
+    load3DModel: function (url, options) {
+      return MotionRenderer.loadGLTF(url, options);
+    },
+    set3DTransform: function (id, transform) {
+      return MotionRenderer.setTransform(id, transform);
+    },
+    set3DCamera: function (options) {
+      return MotionRenderer.setCamera(options);
+    },
+    set3DMaterial: function (id, values) {
+      return MotionRenderer.setMaterial(id, values);
+    },
+    control3DAnimation: function (id, command, options) {
+      return MotionRenderer.controlAnimation(id, command, options);
+    },
+    set3DEnvironment: function (options) {
+      return MotionRenderer.setEnvironment(options);
+    },
+    add3DGroup: function (options) {
+      return MotionRenderer.addGroup(options);
+    },
+    set3DParent: function (childId, parentId) {
+      return MotionRenderer.setParent(childId, parentId);
+    },
+    remove3DObject: function (id) {
+      return MotionRenderer.removeObject(id);
+    },
+    get3DObjectInfo: function (id) {
+      return MotionRenderer.getObjectInfo(id);
+    },
+    get3DAssetManagerInfo: function () {
+      return MotionRenderer.getAssetManagerInfo();
+    },
+    get3DCompressionInfo: function () {
+      if (!MotionRenderer.getGLTFCompressionInfo) {
+        return {
+          draco: false,
+          meshopt: false,
+          ktx2: false,
+          errors: ["API kompresi GLTF belum tersedia."]
+        };
+      }
+
+      const info = MotionRenderer.getGLTFCompressionInfo();
+
+      return {
+        draco: !!info.draco,
+        meshopt: !!info.meshopt,
+        ktx2: !!info.ktx2,
+        errors: Array.isArray(info.errors) ? info.errors.slice() : []
+      };
+    },
+    clear3DAssetCache: function (options) {
+      return MotionRenderer.clearAssetCache(options);
+    },
     getUserCode: function () { return userCode; }
   };
 
@@ -354,6 +465,7 @@
     if (!wrap) return;
 
     const gpuPreview = document.createElement("canvas");
+    gpuPreviewCanvas = gpuPreview;
     gpuPreview.id = "motionGpuPreview";
     gpuPreview.width = previewCanvas.width;
     gpuPreview.height = previewCanvas.height;
